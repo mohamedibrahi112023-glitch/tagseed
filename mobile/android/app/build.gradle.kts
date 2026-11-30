@@ -29,6 +29,13 @@ android {
         versionName = flutter.versionName
     }
 
+    // فحص lint في نسخة الـ release كان بيقع جوه أداة الفحص نفسها (مش في كود التطبيق) ويوقّف البناء.
+    // الفحص تقرير جودة، فبيفضل متاح بـ ./gradlew lint، بس ما بيوقّفش بناء الـ APK
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- التطبيق بيكلم الخادم، ونسخة الـ release محتاجة الإذن ده صريح -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="tagseed"
+        android:label="Tagseed"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
