@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>علشان تبعت رسائل صوتية وتتكلم مع Tagseed بالصوت</string>
+	<key>NSCameraUsageDescription</key>
+	<string>علشان تصوّر صورة وتبعتها في المحادثة</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>علشان تختار صورة من المعرض وتبعتها أو تعدّلها</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

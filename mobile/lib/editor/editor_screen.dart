@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -81,7 +80,6 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     for (final s in stickers) {
       SvgCache.load(s.svg);
     }
-    GoogleFonts.pendingFonts([GoogleFonts.cairo()]).then((_) => _bump());
     final bytes = widget.initialImage;
     if (bytes != null) _addImageBytes(bytes, widget.initialName ?? 'الصورة من الشات', record: false);
   }

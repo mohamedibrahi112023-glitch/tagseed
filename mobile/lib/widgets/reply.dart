@@ -6,6 +6,8 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
+import '../media/attachments.dart';
+import '../media/voice.dart';
 import '../theme/theme.dart';
 
 const tierLabel = {'fast': 'سريع', 'balanced': 'متوازن', 'strong': 'قوي'};
@@ -44,8 +46,10 @@ class Msg {
 }
 
 class UserBubble extends StatelessWidget {
-  const UserBubble({super.key, required this.msg});
+  const UserBubble({super.key, required this.msg, this.api});
   final Msg msg;
+  /// لعرض الصور المحفوظة على الخادم (المرفقات اللي ليها id)
+  final Api? api;
 
   @override
   Widget build(BuildContext context) {
@@ -54,22 +58,96 @@ class UserBubble extends StatelessWidget {
       alignment: AlignmentDirectional.centerStart,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .8),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s4, vertical: TagseedSpace.s3),
-          decoration: BoxDecoration(color: c.userBubble, borderRadius: BorderRadius.circular(TagseedRadius.lg)),
-          child: SelectableText(msg.content,
-              style: TextStyle(color: c.onUserBubble, height: TagseedLeading.body, fontSize: TagseedSize.base)),
-        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (msg.attachments.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.only(bottom: msg.content.isEmpty ? 0 : TagseedSpace.s1),
+              child: Wrap(spacing: TagseedSpace.s1, runSpacing: TagseedSpace.s1, children: [
+                for (final a in msg.attachments) _SentFile(file: a, api: api),
+              ]),
+            ),
+          if (msg.content.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s4, vertical: TagseedSpace.s3),
+              decoration: BoxDecoration(
+                color: c.userBubble,
+                borderRadius: const BorderRadiusDirectional.only(
+                  topStart: Radius.circular(TagseedRadius.sm),
+                  topEnd: Radius.circular(TagseedRadius.lg),
+                  bottomStart: Radius.circular(TagseedRadius.lg),
+                  bottomEnd: Radius.circular(TagseedRadius.lg),
+                ).resolve(Directionality.of(context)),
+              ),
+              child: SelectableText(msg.content,
+                  style: TextStyle(color: c.onUserBubble, height: TagseedLeading.body, fontSize: TagseedSize.base)),
+            ),
+        ]),
       ),
+    );
+  }
+}
+
+/// مرفق في رسالة المستخدم: الصور بتظهر مصغّرة، والباقي كارت فيه الأيقونة والاسم
+class _SentFile extends StatelessWidget {
+  const _SentFile({required this.file, this.api});
+  final Map<String, dynamic> file;
+  final Api? api;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final name = file['name'] as String? ?? 'ملف';
+    final mime = file['mime'] as String? ?? '';
+    final kind = kindOf(mime, name);
+    final local = file['bytes'] as Uint8List?;
+    final id = file['id'] as String?;
+    if (kind == 'image' && (local != null || (id != null && api != null))) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(TagseedRadius.md),
+        child: SizedBox.square(
+          dimension: 120,
+          child: local != null
+              ? Image.memory(local, fit: BoxFit.cover)
+              : FutureBuilder(
+                  future: api!.attachment(id!),
+                  builder: (_, snap) => snap.hasData
+                      ? Image.memory(snap.data!, fit: BoxFit.cover)
+                      : ColoredBox(color: c.surfaceSunken, child: Icon(Icons.image_outlined, color: c.inkSubtle)),
+                ),
+        ),
+      );
+    }
+    final size = file['size'] as int?;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: TagseedSpace.s2),
+      decoration: BoxDecoration(
+        color: c.surfaceRaised,
+        borderRadius: BorderRadius.circular(TagseedRadius.md),
+        border: Border.all(color: c.borderSoft),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(kindIcon(kind), size: 20, color: c.accent),
+        const SizedBox(width: TagseedSpace.s2),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 180),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: TagseedFont.semibold, fontSize: TagseedSize.md)),
+            if (size != null) Text(fmtSize(size), style: TextStyle(color: c.inkSubtle, fontSize: TagseedSize.xs)),
+          ]),
+        ),
+      ]),
     );
   }
 }
 
 /// رد المساعد: خطوات الأدوات، الصور، النص (markdown)، وأزرار النسخ
 class Reply extends StatelessWidget {
-  const Reply({super.key, required this.msg, required this.api, this.onEditImage});
+  const Reply({super.key, required this.msg, required this.api, this.onEditImage, this.speaker});
   final Msg msg;
   final Api api;
+  /// زرار "استمع": قراءة الرد بصوت
+  final Speaker? speaker;
   /// فتح الصورة في الاستوديو (بالبايتات واسم الملف)
   final void Function(Uint8List bytes, String name)? onEditImage;
 
@@ -99,6 +177,7 @@ class Reply extends StatelessWidget {
               children: [
                 if (msg.stopped) _Tag('اتوقف الرد، ومش هيتحفظ في المحادثة', color: c.inkSubtle),
                 if (shown.isNotEmpty) _CopyButton(text: shown),
+                if (shown.isNotEmpty && speaker != null) SpeakButton(speaker: speaker!, text: shown),
                 if (msg.tier != null) _Tag('نموذج ${tierLabel[msg.tier] ?? msg.tier}', color: c.inkSubtle),
               ],
             ),
@@ -381,7 +460,8 @@ class _CopyButtonState extends State<_CopyButton> {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return OutlinedButton(
+    return OutlinedButton.icon(
+      icon: Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 16),
       onPressed: () async {
         await Clipboard.setData(ClipboardData(text: widget.text));
         setState(() => _copied = true);
@@ -395,7 +475,47 @@ class _CopyButtonState extends State<_CopyButton> {
         shape: const StadiumBorder(),
         textStyle: const TextStyle(fontSize: TagseedSize.sm, fontWeight: TagseedFont.regular),
       ),
-      child: Text(_copied ? 'اتنسخ' : 'نسخ'),
+      label: Text(_copied ? 'اتنسخ' : 'نسخ'),
+    );
+  }
+}
+
+/// زرار "استمع": بيحمّل الصوت ثم يشغّله، ودوسة تانية بتوقفه
+class SpeakButton extends StatelessWidget {
+  const SpeakButton({super.key, required this.speaker, required this.text});
+  final Speaker speaker;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return ValueListenableBuilder(
+      valueListenable: speaker.now,
+      builder: (context, now, _) {
+        final state = now != null && now.$1 == text ? now.$2 : null;
+        return OutlinedButton.icon(
+          onPressed: () async {
+            if (state != null) return speaker.stop();
+            try {
+              await speaker.speak(text);
+            } on ApiException catch (e) {
+              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+            }
+          },
+          icon: state == SpeakState.loading
+              ? SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2, color: c.ink))
+              : Icon(state == SpeakState.playing ? Icons.stop_rounded : Icons.volume_up_rounded, size: 16),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 32),
+            padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3),
+            side: BorderSide(color: state != null ? c.accent : c.borderStrong),
+            backgroundColor: state != null ? c.accent.withValues(alpha: .18) : null,
+            shape: const StadiumBorder(),
+            textStyle: const TextStyle(fontSize: TagseedSize.sm, fontWeight: TagseedFont.regular),
+          ),
+          label: Text(switch (state) { SpeakState.loading => 'بيجهّز الصوت', SpeakState.playing => 'إيقاف', null => 'استمع' }),
+        );
+      },
     );
   }
 }

@@ -1,121 +1,154 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../api/api.dart';
 import '../theme/theme.dart';
-import '../theme/theme_mode.dart';
 import '../widgets/brand.dart';
-import 'chat_screen.dart';
-import 'plans_screen.dart';
-import '../editor/editor_screen.dart';
+import '../widgets/intent.dart';
 
-/// الشاشة الرئيسية: مساحات العمل (من غير عداد، الاستخدام العادل على الخادم بس)
-class WorkspacesScreen extends StatefulWidget {
-  const WorkspacesScreen({super.key, required this.api, required this.theme});
-  final Api api;
-  final ThemeController theme;
-
-  @override
-  State<WorkspacesScreen> createState() => _WorkspacesScreenState();
-}
-
-class _WorkspacesScreenState extends State<WorkspacesScreen> {
-  Map<String, dynamic>? _me;
-  List<Map<String, dynamic>> _spaces = [];
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final results = await Future.wait([widget.api.me(), widget.api.workspaces()]);
-      if (!mounted) return;
-      setState(() {
-        _me = results[0] as Map<String, dynamic>;
-        _spaces = results[1] as List<Map<String, dynamic>>;
-        _error = null;
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
-  }
-
-  void _open(Map<String, dynamic> ws) async {
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ChatScreen(
-          api: widget.api, theme: widget.theme, me: _me ?? const {},
-          workspace: ws['id'] as String, title: ws['title'] as String, spaces: _spaces),
-    ));
-    _load();
-  }
-
-  void _openPlans() async {
-    final me = _me;
-    if (me == null) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlansScreen(api: widget.api, theme: widget.theme, me: me)));
-    _load(); // ممكن يكون طلب Pro
-  }
+/// الرئيسية: تحية، اختصارات سريعة، ومساحات العمل في شبكة
+class WorkspacesScreen extends StatelessWidget {
+  const WorkspacesScreen({
+    super.key,
+    required this.me,
+    required this.spaces,
+    required this.error,
+    required this.onRefresh,
+    required this.onSpace,
+    required this.onEditor,
+    required this.onPlans,
+  });
+  final Map<String, dynamic>? me;
+  final List<Map<String, dynamic>> spaces;
+  final String? error;
+  final Future<void> Function() onRefresh;
+  final void Function(Map<String, dynamic> ws) onSpace;
+  final VoidCallback onEditor;
+  final VoidCallback onPlans;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final me = _me;
+    final me = this.me;
     final isPro = me?['plan'] == 'pro';
-    final name = (me?['display_name'] as String?)?.trim() ?? '';
+    final wide = MediaQuery.sizeOf(context).width >= TagseedLayout.narrow;
     return Scaffold(
       appBar: AppBar(
         title: Brand(size: 32, fontSize: TagseedSize.lg, color: c.navInk, center: false),
         actions: [
           if (me != null)
             isPro
-                ? Container(
-                    margin: const EdgeInsetsDirectional.only(end: TagseedSpace.s1),
-                    padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 2),
-                    decoration: BoxDecoration(color: c.accent, borderRadius: BorderRadius.circular(TagseedRadius.pill)),
-                    child: Text('Pro', style: TextStyle(color: c.onAccent, fontWeight: TagseedFont.bold)),
-                  )
-                : TextButton(
-                    onPressed: _openPlans,
+                ? const _ProBadge()
+                : TextButton.icon(
+                    onPressed: onPlans,
                     style: TextButton.styleFrom(foregroundColor: c.navInk),
-                    child: const Text('جرّب Pro'),
+                    icon: const Icon(Icons.workspace_premium_rounded, size: 20),
+                    label: const Text('جرّب Pro'),
                   ),
-          IconButton(
-            tooltip: 'استوديو الصور',
-            color: c.navInk,
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorScreen(theme: widget.theme))),
-            icon: const Icon(Icons.photo_filter_outlined),
-          ),
-          ThemeToggle(controller: widget.theme, color: c.navInk),
-          TextButton(
-            onPressed: widget.api.signOut,
-            style: TextButton.styleFrom(foregroundColor: c.navInk),
-            child: const Text('خروج'),
-          ),
           const SizedBox(width: TagseedSpace.s2),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: onRefresh,
         child: ListView(
-          padding: const EdgeInsets.all(TagseedSpace.s4),
+          padding: const EdgeInsets.fromLTRB(TagseedSpace.s4, TagseedSpace.s5, TagseedSpace.s4, TagseedSpace.s8),
           children: [
-            Text(name.isEmpty ? 'اختار مساحة العمل' : 'أهلًا $name، اختار مساحة العمل',
-                style: context.text.headlineSmall?.copyWith(fontWeight: TagseedFont.bold)),
-            const SizedBox(height: TagseedSpace.s4),
-            if (_error != null)
-              Text(_error!, style: TextStyle(color: c.danger))
+            Text(greeting(me?['display_name'] as String?), style: context.text.headlineMedium),
+            const SizedBox(height: TagseedSpace.s1),
+            Text('هتشتغل على إيه النهارده؟', style: context.text.bodyLarge?.copyWith(color: c.inkMuted)),
+            const SizedBox(height: TagseedSpace.s5),
+            if (error != null)
+              _ErrorCard(text: error!, onRetry: onRefresh)
             else if (me == null)
               const Padding(padding: EdgeInsets.all(TagseedSpace.s8), child: Center(child: CircularProgressIndicator()))
             else ...[
-              for (final ws in _spaces) ...[
-                _SpaceCard(ws: ws, onTap: () => _open(ws)),
-                const SizedBox(height: TagseedSpace.s3),
-              ],
+              Row(children: [
+                Expanded(
+                  child: _QuickAction(
+                    icon: Icons.chat_rounded,
+                    title: 'محادثة جديدة',
+                    subtitle: 'اسأل، ابحث، أو ارسم',
+                    filled: true,
+                    onTap: () => onSpace(spaces.firstWhere((w) => w['id'] == 'general', orElse: () => spaces.first)),
+                  ),
+                ),
+                const SizedBox(width: TagseedSpace.s3),
+                Expanded(
+                  child: _QuickAction(
+                    icon: Icons.auto_fix_high_rounded,
+                    title: 'استوديو الصور',
+                    subtitle: 'طبقات، قص، فلاتر',
+                    onTap: onEditor,
+                  ),
+                ),
+              ]),
+              const SizedBox(height: TagseedSpace.s6),
+              Text('مساحات العمل', style: context.text.titleMedium),
+              const SizedBox(height: TagseedSpace.s3),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: spaces.length,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: wide ? 3 : 2,
+                  mainAxisSpacing: TagseedSpace.s3,
+                  crossAxisSpacing: TagseedSpace.s3,
+                  mainAxisExtent: 172,
+                ),
+                itemBuilder: (_, i) => _SpaceCard(ws: spaces[i], onTap: () => onSpace(spaces[i])),
+              ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ProBadge extends StatelessWidget {
+  const _ProBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 2),
+      decoration: BoxDecoration(color: c.accent, borderRadius: BorderRadius.circular(TagseedRadius.pill)),
+      child: Text('Pro', style: TextStyle(color: c.onAccent, fontWeight: TagseedFont.bold)),
+    );
+  }
+}
+
+class _QuickAction extends StatelessWidget {
+  const _QuickAction({required this.icon, required this.title, required this.subtitle, required this.onTap, this.filled = false});
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final fg = filled ? c.onPrimary : c.ink;
+    return Material(
+      color: filled ? c.primary : c.surfaceRaised,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(TagseedRadius.xl),
+        side: filled ? BorderSide.none : BorderSide(color: c.borderSoft),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(TagseedRadius.xl),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(TagseedSpace.s4),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(icon, color: filled ? c.accent : c.primary, size: 28),
+            const SizedBox(height: TagseedSpace.s3),
+            Text(title, style: TextStyle(color: fg, fontWeight: TagseedFont.bold, fontSize: TagseedSize.base)),
+            Text(subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: filled ? c.onPrimary.withValues(alpha: .75) : c.inkSubtle, fontSize: TagseedSize.sm)),
+          ]),
         ),
       ),
     );
@@ -131,25 +164,60 @@ class _SpaceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Material(
-      color: c.surface,
-      borderRadius: BorderRadius.circular(TagseedRadius.xl),
+      color: c.surfaceRaised,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(TagseedRadius.lg),
+        side: BorderSide(color: c.borderSoft),
+      ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(TagseedRadius.xl),
+        borderRadius: BorderRadius.circular(TagseedRadius.lg),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(TagseedSpace.s5),
-          child: Row(children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(ws['title'] as String, style: const TextStyle(fontSize: TagseedSize.lg, fontWeight: TagseedFont.bold)),
-                const SizedBox(height: TagseedSpace.s1),
-                Text(ws['desc'] as String, style: TextStyle(color: c.inkMuted)),
-              ]),
+          padding: const EdgeInsets.all(TagseedSpace.s4),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(color: c.accent.withValues(alpha: .28), borderRadius: BorderRadius.circular(TagseedRadius.md)),
+              child: Icon(workspaceIcon(ws['id'] as String), color: c.primary, size: 22),
             ),
-            Icon(Icons.arrow_forward_ios_rounded, size: 18, color: c.inkSubtle),
+            const SizedBox(height: TagseedSpace.s3),
+            Text(ws['title'] as String,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: TagseedSize.base, fontWeight: TagseedFont.bold, height: 1.35)),
+            const SizedBox(height: 2),
+            Expanded(
+              child: Text(ws['desc'] as String,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.inkSubtle, fontSize: TagseedSize.sm, height: 1.45)),
+            ),
           ]),
         ),
       ),
+    );
+  }
+}
+
+class _ErrorCard extends StatelessWidget {
+  const _ErrorCard({required this.text, required this.onRetry});
+  final String text;
+  final Future<void> Function() onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      padding: const EdgeInsets.all(TagseedSpace.s4),
+      decoration: BoxDecoration(color: c.surfaceRaised, borderRadius: BorderRadius.circular(TagseedRadius.lg)),
+      child: Column(children: [
+        Icon(Icons.wifi_off_rounded, color: c.danger, size: 32),
+        const SizedBox(height: TagseedSpace.s2),
+        Text(text, textAlign: TextAlign.center, style: TextStyle(color: c.danger)),
+        const SizedBox(height: TagseedSpace.s3),
+        OutlinedButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh_rounded), label: const Text('جرّب تاني')),
+      ]),
     );
   }
 }
