@@ -1,16 +1,18 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../media/attachments.dart';
+import '../media/voice.dart';
+import '../settings.dart';
 import '../theme/theme.dart';
-import '../theme/theme_mode.dart';
 import '../widgets/brand.dart';
 import '../widgets/intent.dart';
 import '../widgets/reply.dart';
-import 'plans_screen.dart';
-import '../editor/editor_screen.dart';
 
 // بدايات جاهزة لكل مساحة (نفس الويب: frontend/src/App.jsx)
 const _suggest = {
@@ -27,18 +29,28 @@ class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
     required this.api,
-    required this.theme,
+    required this.prefs,
+    required this.speaker,
     required this.me,
     required this.workspace,
     required this.title,
     required this.spaces,
+    required this.onSpace,
+    required this.onHome,
+    required this.onPlans,
+    required this.onEditImage,
   });
   final Api api;
-  final ThemeController theme;
+  final AppPrefs prefs;
+  final Speaker speaker;
   final Map<String, dynamic> me;
   final String workspace;
   final String title;
   final List<Map<String, dynamic>> spaces;
+  final void Function(Map<String, dynamic> ws) onSpace;
+  final VoidCallback onHome;
+  final VoidCallback onPlans;
+  final void Function(Uint8List bytes, String name) onEditImage;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -49,11 +61,21 @@ class _ChatScreenState extends State<ChatScreen> {
   final _inputFocus = FocusNode();
   final _scroll = ScrollController();
   final _msgs = <Msg>[];
+  final _files = <PendingFile>[];
+  final _recorder = VoiceRecorder();
   List<Map<String, dynamic>> _convs = [];
   String? _cid;
   bool _busy = false;
   String? _error;
   Completer<void>? _stop;
+
+  // التسجيل الصوتي
+  bool _recording = false;
+  int _recSeconds = 0;
+  Timer? _recTimer;
+
+  /// وضع المحادثة الصوتية: كل رد بيتقري، وبعده الميكروفون بيفتح لوحده
+  bool _voiceMode = false;
 
   @override
   void initState() {
@@ -66,11 +88,19 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _stop?.complete();
+    _recTimer?.cancel();
+    if (_recording) _recorder.cancel();
+    _recorder.dispose();
+    widget.speaker.stop();
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
+
+  void _toast(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _loadConvs() async {
     try {
@@ -82,6 +112,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _open(String id) async {
     Navigator.of(context).maybePop(); // يقفل القائمة
     _stop?.complete();
+    widget.speaker.stop();
     setState(() {
       _cid = id;
       _msgs.clear();
@@ -95,12 +126,14 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _fresh() {
-    Navigator.of(context).maybePop();
+  void _fresh({bool closeDrawer = true}) {
+    if (closeDrawer) Navigator.of(context).maybePop();
     _stop?.complete();
+    widget.speaker.stop();
     setState(() {
       _cid = null;
       _msgs.clear();
+      _files.clear();
       _error = null;
     });
   }
@@ -112,22 +145,30 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _send() async {
     final message = _input.text.trim();
-    if (message.isEmpty || _busy) return;
+    if ((message.isEmpty && _files.isEmpty) || _busy) return;
+    widget.speaker.stop();
+    final files = List<PendingFile>.of(_files);
     final prevCid = _cid;
     final reply = Msg(role: 'assistant', streaming: true);
     final stop = Completer<void>();
+    final sent = Msg(role: 'user', content: message, attachments: [for (final f in files) f.toBubble()]);
     setState(() {
       _input.clear();
+      _files.clear();
       _busy = true;
       _error = null;
       _stop = stop;
-      _msgs.addAll([Msg(role: 'user', content: message), reply]);
+      _msgs.addAll([sent, reply]);
     });
     _toBottom();
     Map<String, dynamic>? done;
     try {
       await for (final e in widget.api.streamChat(
-          message: message, workspace: widget.workspace, conversationId: _cid, stop: stop.future)) {
+          message: message,
+          workspace: widget.workspace,
+          conversationId: _cid,
+          attachments: [for (final f in files) f.toJson()],
+          stop: stop.future)) {
         if (!mounted) return;
         switch (e['type']) {
           case 'start':
@@ -154,6 +195,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ..streaming = false;
         });
         _loadConvs();
+        _afterReply(reply);
       } else if (stop.isCompleted) {
         // المستخدم وقف الرد: بيفضل ظاهر، بس الخادم مش بيحفظه
         setState(() {
@@ -172,11 +214,24 @@ class _ChatScreenState extends State<ChatScreen> {
         _cid = prevCid;
         _msgs.removeRange(_msgs.length - 2, _msgs.length);
         _input.text = message;
+        _files.addAll(files);
         _error = e.dailyLimit ? 'خلصت طلبات النهارده. الحد بيتجدد بكرة.' : e.message;
       });
     }
     if (mounted) setState(() => _busy = false);
     _stop = null;
+  }
+
+  /// بعد الرد: يتقري لو القراءة التلقائية شغالة، وفي وضع المحادثة الصوتية الميكروفون يفتح تاني
+  Future<void> _afterReply(Msg reply) async {
+    final text = visibleText(reply.content);
+    if (text.isEmpty || !(_voiceMode || widget.prefs.autoSpeak.value)) return;
+    try {
+      final finished = await widget.speaker.speak(text);
+      if (finished && mounted && _voiceMode && !_busy && !_recording) _startRecording();
+    } on ApiException catch (e) {
+      if (mounted) _toast(e.message);
+    }
   }
 
   void _stopReply() => _stop?.isCompleted == false ? _stop!.complete() : null;
@@ -187,14 +242,153 @@ class _ChatScreenState extends State<ChatScreen> {
     _inputFocus.requestFocus();
   }
 
+  // ---------- المرفقات ----------
+  void _addFile(PendingFile f) {
+    final problem = checkFile(f, _files);
+    if (problem != null) return _toast(problem);
+    setState(() => _files.add(f));
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      // مقاس معقول علشان الصورة تفضل تحت حد الخادم
+      final x = await ImagePicker().pickImage(source: source, maxWidth: 2048, maxHeight: 2048, imageQuality: 85);
+      if (x == null) return;
+      final bytes = await x.readAsBytes();
+      var name = x.name.isEmpty ? 'صورة.jpg' : x.name;
+      var mime = x.mimeType ?? mimeFor(name);
+      if (!mime.startsWith('image/')) {
+        mime = 'image/jpeg';
+        name = '$name.jpg';
+      }
+      _addFile(PendingFile(name: name, mime: mime, bytes: bytes));
+    } on PlatformException {
+      _toast(source == ImageSource.camera ? 'مش قادرين نفتح الكاميرا' : 'مش قادرين نفتح الصور');
+    }
+  }
+
+  Future<void> _pickDocument() async {
+    try {
+      final picked = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: documentExtensions);
+      for (final p in picked) {
+        final bytes = await p.xFile.readAsBytes();
+        _addFile(PendingFile(name: p.name, mime: mimeFor(p.name), bytes: bytes));
+      }
+    } on PlatformException {
+      _toast('مش قادرين نفتح الملفات');
+    }
+  }
+
+  void _attachMenu() {
+    final c = context.colors;
+    Widget option(IconData icon, String title, String sub, VoidCallback onTap) => ListTile(
+          leading: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(color: c.accent.withValues(alpha: .25), borderRadius: BorderRadius.circular(TagseedRadius.md)),
+            child: Icon(icon, color: c.ink),
+          ),
+          title: Text(title),
+          subtitle: Text(sub),
+          onTap: () {
+            Navigator.of(context).pop();
+            onTap();
+          },
+        );
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: TagseedSpace.s4),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            option(Icons.photo_library_outlined, 'صورة من المعرض', 'للتحليل أو الوصف أو السؤال عنها', () => _pickImage(ImageSource.gallery)),
+            option(Icons.photo_camera_outlined, 'صورة بالكاميرا', 'صوّر دلوقتي وابعت', () => _pickImage(ImageSource.camera)),
+            option(Icons.description_outlined, 'مستند', 'PDF أو ملف نصي أو كود، حتى 3 ميجا', _pickDocument),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  // ---------- الصوت ----------
+  Future<void> _startRecording() async {
+    if (_busy || _recording) return;
+    widget.speaker.stop();
+    FocusScope.of(context).unfocus();
+    try {
+      if (!await _recorder.start()) {
+        _toast('محتاجين إذن الميكروفون علشان نسجّل. فعّله من إعدادات الجهاز.');
+        return;
+      }
+    } catch (_) {
+      _toast('مش قادرين نشغّل الميكروفون');
+      return;
+    }
+    HapticFeedback.lightImpact();
+    setState(() {
+      _recording = true;
+      _recSeconds = 0;
+    });
+    _recTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      setState(() => _recSeconds++);
+      if (_recSeconds >= VoiceRecorder.maxDuration.inSeconds) _finishRecording();
+    });
+  }
+
+  Future<void> _cancelRecording() async {
+    _recTimer?.cancel();
+    setState(() => _recording = false);
+    await _recorder.cancel();
+  }
+
+  Future<void> _finishRecording() async {
+    _recTimer?.cancel();
+    final seconds = _recSeconds;
+    setState(() => _recording = false);
+    final bytes = await _recorder.stop();
+    if (!mounted) return;
+    if (bytes == null || seconds < 1) return _toast('التسجيل قصير أوي');
+    final t = TimeOfDay.now();
+    final name = 'رسالة صوتية ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}.wav';
+    final f = PendingFile(name: name, mime: 'audio/wav', bytes: bytes, seconds: seconds);
+    final problem = checkFile(f, _files);
+    if (problem != null) return _toast(problem);
+    setState(() => _files.add(f));
+    _send(); // الرسالة الصوتية بتتبعت على طول، زي تطبيقات الشات
+  }
+
+  void _toggleVoiceMode() {
+    setState(() => _voiceMode = !_voiceMode);
+    if (!_voiceMode) {
+      widget.speaker.stop();
+      if (_recording) _cancelRecording();
+    } else {
+      _toast('وضع المحادثة الصوتية: اتكلم، والرد هيتقري لك وبعده الميكروفون يفتح تاني');
+      _startRecording();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final wide = MediaQuery.sizeOf(context).width >= TagseedLayout.narrow;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title, overflow: TextOverflow.ellipsis),
-        actions: [ThemeToggle(controller: widget.theme, color: c.navInk), const SizedBox(width: TagseedSpace.s1)],
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(widget.title, overflow: TextOverflow.ellipsis),
+          if (_voiceMode)
+            Text('محادثة صوتية', style: TextStyle(fontSize: TagseedSize.xs, color: c.navHeading, fontWeight: TagseedFont.semibold)),
+        ]),
+        actions: [
+          IconButton(
+            tooltip: _voiceMode ? 'إنهاء المحادثة الصوتية' : 'محادثة صوتية',
+            onPressed: _toggleVoiceMode,
+            style: _voiceMode ? IconButton.styleFrom(backgroundColor: c.accent, foregroundColor: c.onAccent) : null,
+            icon: Icon(_voiceMode ? Icons.headset_off_rounded : Icons.headset_mic_rounded),
+          ),
+          IconButton(tooltip: 'محادثة جديدة', onPressed: () => _fresh(closeDrawer: false), icon: const Icon(Icons.add_comment_rounded)),
+          const SizedBox(width: TagseedSpace.s1),
+        ],
       ),
       drawer: _Sidebar(
         spaces: widget.spaces,
@@ -205,22 +399,17 @@ class _ChatScreenState extends State<ChatScreen> {
         onNew: _fresh,
         onOpen: _open,
         onSpace: (ws) {
-          Navigator.of(context)
-            ..pop()
-            ..pushReplacement(MaterialPageRoute(
-              builder: (_) => ChatScreen(
-                  api: widget.api, theme: widget.theme, me: widget.me,
-                  workspace: ws['id'] as String, title: ws['title'] as String, spaces: widget.spaces),
-            ));
+          Navigator.of(context).pop();
+          widget.onSpace(ws);
         },
         onPlans: () {
-          Navigator.of(context)
-            ..pop()
-            ..push(MaterialPageRoute(builder: (_) => PlansScreen(api: widget.api, theme: widget.theme, me: widget.me)));
+          Navigator.of(context).pop();
+          widget.onPlans();
         },
-        onHome: () => Navigator.of(context)
-          ..pop()
-          ..pop(),
+        onHome: () {
+          Navigator.of(context).pop();
+          widget.onHome();
+        },
       ),
       body: SafeArea(
         top: false,
@@ -235,7 +424,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           if (_error != null)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s4),
+              padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s4, vertical: TagseedSpace.s1),
               child: Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: c.danger)),
             ),
           Center(
@@ -244,7 +433,11 @@ class _ChatScreenState extends State<ChatScreen> {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(wide ? TagseedSpace.s4 : TagseedSpace.s2, 0,
                     wide ? TagseedSpace.s4 : TagseedSpace.s2, wide ? TagseedSpace.s4 : TagseedSpace.s2),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [_hint(context), _composer(context)]),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (!_recording) _hint(context),
+                  if (_files.isNotEmpty && !_recording) _pendingFiles(context),
+                  _recording ? _recordingBar(context) : _composer(context),
+                ]),
               ),
             ),
           ),
@@ -264,13 +457,8 @@ class _ChatScreenState extends State<ChatScreen> {
       itemBuilder: (_, i) => _Arrive(
         key: ObjectKey(items[i]),
         child: items[i].isUser
-            ? UserBubble(msg: items[i])
-            : Reply(
-                msg: items[i],
-                api: widget.api,
-                onEditImage: (bytes, name) => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => EditorScreen(theme: widget.theme, initialImage: bytes, initialName: name))),
-              ),
+            ? UserBubble(msg: items[i], api: widget.api)
+            : Reply(msg: items[i], api: widget.api, speaker: widget.speaker, onEditImage: widget.onEditImage),
       ),
     );
   }
@@ -280,18 +468,16 @@ class _ChatScreenState extends State<ChatScreen> {
     return ListView(
       padding: const EdgeInsets.all(TagseedSpace.s6),
       children: [
-        const SizedBox(height: TagseedSpace.s8),
-        Center(child: Image.asset('assets/logo.png', width: 72)),
+        const SizedBox(height: TagseedSpace.s6),
+        const Center(child: BrandMark(size: 72)),
         const SizedBox(height: TagseedSpace.s4),
-        Text(greeting(widget.me['display_name'] as String?),
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: TagseedSize.s2xl, fontWeight: TagseedFont.bold)),
+        Text(greeting(widget.me['display_name'] as String?), textAlign: TextAlign.center, style: context.text.headlineMedium),
         const SizedBox(height: TagseedSpace.s2),
         Text.rich(
           TextSpan(children: [
             const TextSpan(text: 'إنت في '),
             TextSpan(text: widget.title, style: TextStyle(color: c.ink, fontWeight: TagseedFont.bold)),
-            const TextSpan(text: '. اكتب سؤالك أو اطلب صورة.'),
+            const TextSpan(text: '. اكتب، اتكلم، أو ارفع صورة أو ملف.'),
           ]),
           textAlign: TextAlign.center,
           style: TextStyle(color: c.inkSubtle),
@@ -301,7 +487,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Padding(
             padding: const EdgeInsets.only(bottom: TagseedSpace.s2),
             child: Material(
-              color: c.surface,
+              color: c.surfaceRaised,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(TagseedRadius.md),
                 side: BorderSide(color: c.borderSoft),
@@ -356,12 +542,101 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  /// خانة الكتابة: كارت واحد بيصحى لما تركّز فيه، وزرار الإرسال بيظهر مع أول حرف
+  /// المرفقات المختارة فوق خانة الكتابة، وكل واحد ليه زرار شيل
+  Widget _pendingFiles(BuildContext context) {
+    final c = context.colors;
+    return SizedBox(
+      height: 64,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.only(bottom: TagseedSpace.s2),
+        itemCount: _files.length,
+        separatorBuilder: (_, _) => const SizedBox(width: TagseedSpace.s2),
+        itemBuilder: (_, i) {
+          final f = _files[i];
+          return Container(
+            padding: const EdgeInsetsDirectional.only(start: 6, end: 2),
+            decoration: BoxDecoration(
+              color: c.surfaceRaised,
+              borderRadius: BorderRadius.circular(TagseedRadius.md),
+              border: Border.all(color: c.borderSoft),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(TagseedRadius.sm),
+                child: SizedBox.square(
+                  dimension: 40,
+                  child: f.kind == 'image'
+                      ? Image.memory(f.bytes, fit: BoxFit.cover)
+                      : ColoredBox(color: c.accent.withValues(alpha: .25), child: Icon(kindIcon(f.kind), color: c.ink, size: 20)),
+                ),
+              ),
+              const SizedBox(width: TagseedSpace.s2),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 130),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: TagseedSize.sm, fontWeight: TagseedFont.semibold, height: 1.3)),
+                  Text(fmtSize(f.size), style: TextStyle(fontSize: TagseedSize.xs, color: c.inkSubtle, height: 1.3)),
+                ]),
+              ),
+              IconButton(
+                tooltip: 'شيل',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => _files.removeAt(i)),
+                icon: Icon(Icons.close_rounded, size: 18, color: c.inkSubtle),
+              ),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+
+  /// أثناء التسجيل: نقطة حمرا بتنبض، الوقت، وزرارين إلغاء وإرسال
+  Widget _recordingBar(BuildContext context) {
+    final c = context.colors;
+    final left = VoiceRecorder.maxDuration.inSeconds - _recSeconds;
+    final mm = (_recSeconds ~/ 60).toString();
+    final ss = (_recSeconds % 60).toString().padLeft(2, '0');
+    return Container(
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: c.surfaceRaised,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: c.dangerLive, width: 2),
+      ),
+      child: Row(children: [
+        IconButton(
+          tooltip: 'إلغاء التسجيل',
+          onPressed: _cancelRecording,
+          icon: Icon(Icons.delete_outline_rounded, color: c.inkMuted),
+        ),
+        const SizedBox(width: TagseedSpace.s1),
+        const _PulseDot(),
+        const SizedBox(width: TagseedSpace.s2),
+        Text('$mm:$ss', style: const TextStyle(fontWeight: TagseedFont.bold, fontSize: TagseedSize.lg, fontFeatures: [FontFeature.tabularFigures()])),
+        const SizedBox(width: TagseedSpace.s2),
+        Expanded(
+          child: Text(left <= 10 ? 'باقي $left ثانية' : 'بيسجّل… دوس إرسال لما تخلص',
+              overflow: TextOverflow.ellipsis, style: TextStyle(color: c.inkSubtle, fontSize: TagseedSize.sm)),
+        ),
+        IconButton(
+          tooltip: 'إرسال الرسالة الصوتية',
+          onPressed: _finishRecording,
+          style: IconButton.styleFrom(backgroundColor: c.primary, foregroundColor: c.onPrimary, shape: const CircleBorder()),
+          icon: const Icon(Icons.arrow_forward_rounded),
+        ),
+      ]),
+    );
+  }
+
+  /// خانة الكتابة: مرفقات على اليمين، والزرار على الشمال ميكروفون لحد ما تكتب، بعدها إرسال
   Widget _composer(BuildContext context) {
     final c = context.colors;
-    final canSend = _input.text.trim().isNotEmpty;
+    final canSend = _input.text.trim().isNotEmpty || _files.isNotEmpty;
     final focused = _inputFocus.hasFocus;
-    final circle = WidgetStatePropertyAll<OutlinedBorder>(const CircleBorder());
+    const circle = WidgetStatePropertyAll<OutlinedBorder>(CircleBorder());
     return AnimatedContainer(
       duration: TagseedMotion.base,
       padding: const EdgeInsets.all(6),
@@ -372,30 +647,42 @@ class _ChatScreenState extends State<ChatScreen> {
         boxShadow: focused ? [BoxShadow(color: c.accent.withValues(alpha: .28), spreadRadius: 4)] : const [],
       ),
       child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        SizedBox.square(
+          dimension: TagseedControl.min,
+          child: IconButton(
+            tooltip: 'إرفاق صورة أو مستند',
+            onPressed: _busy ? null : _attachMenu,
+            icon: Icon(Icons.add_circle_outline_rounded, color: c.inkMuted),
+          ),
+        ),
         Expanded(
-          child: Focus(
-            // Enter يبعت، وShift+Enter سطر جديد (للويب والكمبيوتر)
-            onKeyEvent: (_, e) {
-              if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
-                _send();
-                return KeyEventResult.handled;
-              }
-              return KeyEventResult.ignored;
-            },
-            child: TextField(
-              controller: _input,
-              focusNode: _inputFocus,
-              minLines: 1,
-              maxLines: 6,
-              textInputAction: TextInputAction.newline,
-              style: const TextStyle(height: 1.6),
-              decoration: const InputDecoration(
-                hintText: 'اكتب رسالتك...',
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 10),
+          child: ValueListenableBuilder(
+            valueListenable: widget.prefs.enterToSend,
+            builder: (context, enterSends, _) => Focus(
+              // Enter يبعت (لو مفعّل في الإعدادات، أو من كيبورد خارجي)، وShift+Enter سطر جديد
+              onKeyEvent: (_, e) {
+                if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
+                  _send();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: TextField(
+                controller: _input,
+                focusNode: _inputFocus,
+                minLines: 1,
+                maxLines: 6,
+                textInputAction: enterSends ? TextInputAction.send : TextInputAction.newline,
+                onSubmitted: enterSends ? (_) => _send() : null,
+                style: const TextStyle(height: 1.6),
+                decoration: const InputDecoration(
+                  hintText: 'اكتب رسالتك...',
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.symmetric(horizontal: TagseedSpace.s2, vertical: 10),
+                ),
               ),
             ),
           ),
@@ -426,10 +713,48 @@ class _ChatScreenState extends State<ChatScreen> {
                         // arrow_forward بيتقلب لوحده في RTL فيشاور للشمال، اتجاه الكتابة
                         icon: const Icon(Icons.arrow_forward_rounded),
                       )
-                    : const SizedBox.shrink(key: ValueKey('idle')),
+                    : IconButton(
+                        key: const ValueKey('mic'),
+                        tooltip: 'رسالة صوتية',
+                        onPressed: _startRecording,
+                        style: ButtonStyle(
+                          shape: circle,
+                          backgroundColor: WidgetStatePropertyAll(c.accent.withValues(alpha: .3)),
+                          foregroundColor: WidgetStatePropertyAll(c.ink),
+                        ),
+                        icon: const Icon(Icons.mic_rounded),
+                      ),
           ),
         ),
       ]),
+    );
+  }
+}
+
+/// نقطة التسجيل الحمرا: بتنبض طول ما الميكروفون شغال
+class _PulseDot extends StatefulWidget {
+  const _PulseDot();
+
+  @override
+  State<_PulseDot> createState() => _PulseDotState();
+}
+
+class _PulseDotState extends State<_PulseDot> with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = context.colors.dangerLive;
+    return FadeTransition(
+      opacity: Tween(begin: .35, end: 1.0).animate(_a),
+      child: Container(width: 12, height: 12, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
     );
   }
 }
@@ -505,7 +830,7 @@ class _Sidebar extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(TagseedSpace.s1, TagseedSpace.s4, TagseedSpace.s1, TagseedSpace.s1),
           child: Text(t, style: TextStyle(color: c.navHeading, fontWeight: TagseedFont.bold, fontSize: TagseedSize.sm)),
         );
-    Widget item(String text, {required bool on, required VoidCallback onTap}) => Padding(
+    Widget item(String text, {IconData? icon, required bool on, required VoidCallback onTap}) => Padding(
           padding: const EdgeInsets.only(bottom: 2),
           child: Material(
             color: on ? c.navHover : Colors.transparent,
@@ -516,7 +841,10 @@ class _Sidebar extends StatelessWidget {
               onTap: onTap,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 10),
-                child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.navInk)),
+                child: Row(children: [
+                  if (icon != null) ...[Icon(icon, size: 20, color: c.navMuted), const SizedBox(width: TagseedSpace.s3)],
+                  Expanded(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.navInk))),
+                ]),
               ),
             ),
           ),
@@ -529,17 +857,21 @@ class _Sidebar extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Brand(color: c.navInk, center: false),
             const SizedBox(height: TagseedSpace.s3),
-            FilledButton(
+            FilledButton.icon(
               onPressed: onNew,
               style: FilledButton.styleFrom(backgroundColor: c.accent, foregroundColor: c.onAccent),
-              child: const Text('+ محادثة جديدة'),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('محادثة جديدة'),
             ),
             Expanded(
               child: ListView(children: [
                 heading('الأقسام'),
                 for (final ws in spaces)
-                  item(ws['title'] as String, on: ws['id'] == current, onTap: () => ws['id'] == current ? onNew() : onSpace(ws)),
-                item('كل المساحات', on: false, onTap: onHome),
+                  item(ws['title'] as String,
+                      icon: workspaceIcon(ws['id'] as String),
+                      on: ws['id'] == current,
+                      onTap: () => ws['id'] == current ? onNew() : onSpace(ws)),
+                item('كل المساحات', icon: Icons.grid_view_rounded, on: false, onTap: onHome),
                 heading('المحادثات'),
                 if (convs.isEmpty)
                   Padding(
@@ -550,7 +882,7 @@ class _Sidebar extends StatelessWidget {
                   item(conv['title'] as String, on: conv['id'] == cid, onTap: () => onOpen(conv['id'] as String)),
               ]),
             ),
-            const Divider(height: TagseedSpace.s4),
+            Divider(height: TagseedSpace.s4, color: c.navHover),
             if (isPro)
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -561,7 +893,7 @@ class _Sidebar extends StatelessWidget {
                 ),
               )
             else
-              OutlinedButton(
+              OutlinedButton.icon(
                 onPressed: onPlans,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: c.navInk,
@@ -570,7 +902,8 @@ class _Sidebar extends StatelessWidget {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TagseedRadius.md)),
                   textStyle: const TextStyle(fontSize: TagseedSize.md, fontWeight: TagseedFont.regular),
                 ),
-                child: const Text('جرّب Pro: أقوى نموذج وصور أكتر'),
+                icon: const Icon(Icons.workspace_premium_rounded, size: 18),
+                label: const Text('جرّب Pro: أقوى نموذج وصور أكتر'),
               ),
           ]),
         ),

@@ -1,7 +1,6 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'model.dart';
@@ -17,8 +16,8 @@ class SvgCache {
       _loading.putIfAbsent(svg, () async => _done[svg] = await vg.loadPicture(SvgStringLoader(svg), null));
 }
 
-TextStyle layerTextStyle(EditorLayer l) => GoogleFonts.cairo(
-    fontSize: 120, color: l.color, fontWeight: l.bold ? FontWeight.w700 : FontWeight.w400, height: 1.3);
+TextStyle layerTextStyle(EditorLayer l) => TextStyle(
+    fontFamily: 'Cairo', fontSize: 120, color: l.color, fontWeight: l.bold ? FontWeight.w700 : FontWeight.w400, height: 1.3);
 
 const emojiStyle = TextStyle(
     fontSize: 200, fontFamilyFallback: ['Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji']);

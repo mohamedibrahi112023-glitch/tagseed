@@ -97,6 +97,46 @@ class Api {
   /// الدفع لسه مش متربط: بيسجّل إن المستخدم عايز Pro. بيرجّع "waitlist" أو "pro"
   Future<String> requestPro() async => (await _send('POST', '/me/upgrade'))['status'] as String;
 
+  /// تعديل الملف الشخصي: الاسم، المساحة الافتراضية، المجال، البلد (اللي مش null بس بيتغيّر)
+  Future<void> updateProfile({String? name, String? homeWs, String? role, String? country}) => _send('PATCH', '/me', body: {
+        'display_name': ?name,
+        'home_ws': ?homeWs,
+        'role': ?role,
+        'country': ?country,
+      });
+
+  /// تغيير كلمة المرور: الأجهزة التانية بتخرج، والجهاز ده بياخد جلسة جديدة
+  Future<void> changePassword(String current, String next) async {
+    final d = await _send('POST', '/me/password', body: {'current': current, 'new': next});
+    await _setToken(d['token'] as String);
+  }
+
+  Future<int> clearConversations() async => (await _send('DELETE', '/me/conversations'))['deleted'] as int;
+
+  Future<void> deleteAccount(String password) async {
+    await _send('POST', '/me/delete', body: {'password': password});
+    await signOut();
+  }
+
+  final Map<String, Future<Uint8List>> _voices = {};
+
+  /// قراءة الرد بصوت عربي (WAV من الخادم). نفس النص ما بيتولّدش مرتين.
+  Future<Uint8List> speech(String text) => _voices.putIfAbsent(text, () async {
+        final req = http.Request('POST', _uri('/tts'))..headers.addAll(_headers)..body = jsonEncode({'text': text});
+        try {
+          final r = await http.Response.fromStream(await _client.send(req));
+          if (r.statusCode != 200) {
+            final e = _failure(r.statusCode, utf8.decode(r.bodyBytes));
+            throw e.message == 'daily_voice_limit' ? ApiException('خلصت قراءات الصوت المسموحة النهارده', 429) : e;
+          }
+          return r.bodyBytes;
+        } catch (e) {
+          _voices.remove(text); // المحاولة الجاية تطلب تاني
+          if (e is http.ClientException) throw ApiException('مش قادرين نوصل للخادم. اتأكد من الإنترنت وجرّب تاني');
+          rethrow;
+        }
+      });
+
   Future<List<Map<String, dynamic>>> workspaces() async =>
       List<Map<String, dynamic>>.from(await _send('GET', '/workspaces'));
 
@@ -124,12 +164,13 @@ class Api {
     required String message,
     required String workspace,
     String? conversationId,
+    List<Map<String, String>> attachments = const [],
     required Future<void> stop,
   }) async* {
     final req = http.AbortableStreamedRequest('POST', _uri('/chat/stream'), abortTrigger: stop)
       ..headers.addAll(_headers);
     req.sink.add(utf8.encode(jsonEncode(
-        {'message': message, 'workspace': workspace, 'conversation_id': conversationId, 'attachments': []})));
+        {'message': message, 'workspace': workspace, 'conversation_id': conversationId, 'attachments': attachments})));
     unawaited(req.sink.close());
     final http.StreamedResponse r;
     try {

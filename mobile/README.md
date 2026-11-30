@@ -31,6 +31,25 @@ flutter run --dart-define=API_URL=https://your-server.example.com
 
 على الويب، الخادم لازم يسمح بعنوان التطبيق في `CORS_ORIGINS` في `backend/.env`.
 
+## بناء APK
+
+فيه نسختين (flavors)، ولازم تختار واحدة في أي تشغيل أو بناء على Android:
+
+| النسخة | الاسم على الموبايل | الـ package |
+| --- | --- | --- |
+| `production` | Tagseed | `app.tagseed.tagseed` |
+| `staging` | Tagseed Staging | `app.tagseed.tagseed.staging` (بيتثبت جنب العادي) |
+
+```powershell
+flutter build apk --release --flavor staging --dart-define=API_URL=https://tagseed-deploy.vercel.app
+flutter build apk --release --flavor production --dart-define=API_URL=https://tagseed-deploy.vercel.app
+```
+
+الملف بيطلع في `build/app/outputs/flutter-apk/`. نسخة الـ release فيها R8 (تصغير الكود والموارد)، وملف
+`build/app/outputs/mapping/<flavor>Release/mapping.txt` لازم يتحفظ مع كل نسخة علشان تقرا الأخطاء من الموبايل.
+لسه موقّعة بمفتاح التجربة: تنفع للتثبيت والتجربة، بس Google Play محتاج مفتاح توقيع خاص.
+لو عايز ملف أصغر لكل نوع موبايل: زوّد `--split-per-abi`.
+
 ## الألوان والخطوط
 
 `lib/theme/tokens.dart` متولّد من `design/tokens.json`، متعدّلوش بإيدك. بعد أي تعديل في التوكنز:
