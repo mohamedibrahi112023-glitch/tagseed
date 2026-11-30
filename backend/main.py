@@ -25,7 +25,9 @@ LLM_KEY = os.getenv("LLM_API_KEY", "") or OPENROUTER_KEY
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
 TAVILY_KEY = os.getenv("TAVILY_API_KEY", "")  # اختياري: بحث الويب للإيجنت (tavily.com)
 GEMINI_IMAGE_MODELS = os.getenv("GEMINI_IMAGE_MODELS", "")  # أسماء مفصولة بفاصلة، تُجرَّب بالترتيب
-DAILY_IMAGES = int(os.getenv("DAILY_IMAGES", "5"))  # 0 = بدون حد
+# الحدود دي "استخدام عادل" مخفية عن المستخدم: الموقع مجاني ومفيش عداد، بس بتحمي من الإساءة وتكلفة الـ API
+DAILY_IMAGES = int(os.getenv("DAILY_IMAGES", "10"))  # 0 = بدون حد
+PRO_DAILY_IMAGES = int(os.getenv("PRO_DAILY_IMAGES", "60"))
 # مزوّدين توليد الصور بالترتيب: gemini (محتاج تفعيل الدفع) ثم pollinations (مجاني من غير مفتاح)
 IMAGE_PROVIDERS = {p.strip() for p in os.getenv("IMAGE_PROVIDERS", "gemini,pollinations").split(",") if p.strip()}
 POLLINATIONS_TOKEN = os.getenv("POLLINATIONS_TOKEN", "")  # اختياري: بيشيل العلامة المائية
@@ -33,6 +35,7 @@ POLLINATIONS_TOKEN = os.getenv("POLLINATIONS_TOKEN", "")  # اختياري: بي
 TTS_MODELS = os.getenv("TTS_MODELS", "gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview")
 TTS_VOICE = os.getenv("TTS_VOICE", "Kore")
 DAILY_TTS = int(os.getenv("DAILY_TTS", "60"))  # 0 = بدون حد
+PRO_DAILY_TTS = int(os.getenv("PRO_DAILY_TTS", "300"))
 # لو في مفتاح Gemini ومفيش أسماء نماذج، نستخدم نماذج شغالة على الخطة المجانية
 DEFAULT_MODELS = {"fast": "gemini-3.5-flash-lite", "balanced": "gemini-3-flash-preview", "strong": "gemini-3-flash-preview"}
 MODELS = {t: os.getenv(f"MODEL_{t.upper()}", "") or (DEFAULT_MODELS[t] if GEMINI_KEY else "") for t in DEFAULT_MODELS}
@@ -42,7 +45,8 @@ MAX_FILE_MB = float(os.getenv("MAX_FILE_MB", "3" if ON_VERCEL else "10"))
 MAX_TOTAL_MB = float(os.getenv("MAX_TOTAL_MB", "3" if ON_VERCEL else "15"))
 TTS_MAX_CHARS = int(os.getenv("TTS_MAX_CHARS", "900" if ON_VERCEL else "2500"))
 JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
-DAILY_REQUESTS = int(os.getenv("DAILY_REQUESTS", "20"))  # 0 = بدون حد
+DAILY_REQUESTS = int(os.getenv("DAILY_REQUESTS", "100"))  # 0 = بدون حد
+PRO_DAILY_REQUESTS = int(os.getenv("PRO_DAILY_REQUESTS", "1000"))
 SIGNUPS_PER_IP_DAY = int(os.getenv("SIGNUPS_PER_IP_DAY", "5"))
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # على السيرفر الحقيقي (ENV=production) ممنوع نشتغل بمفتاح الجلسات الافتراضي: أي حد كان هيقدر يزوّر جلسة
@@ -114,6 +118,7 @@ USER_COLUMNS = {  # أعمدة اتضافت بعد أول نسخة، علشان 
     "display_name": "TEXT NOT NULL DEFAULT ''", "home_ws": "TEXT NOT NULL DEFAULT ''",
     "token_ver": "INTEGER NOT NULL DEFAULT 0",  # بيزيد مع تغيير كلمة المرور فيلغي الجلسات القديمة
     "role": "TEXT NOT NULL DEFAULT ''", "country": "TEXT NOT NULL DEFAULT ''", "terms_at": "DOUBLE PRECISION",
+    "pro_interest": "DOUBLE PRECISION",  # وقت ما المستخدم طلب الترقية (قبل ما الدفع يشتغل)
 }
 
 
@@ -206,17 +211,24 @@ def today() -> str:
     return time.strftime("%Y-%m-%d")
 
 
-QUOTA = {"chat": ("usage_day", "usage_count", lambda: DAILY_REQUESTS, "daily_limit"),
-         "img": ("img_day", "img_count", lambda: DAILY_IMAGES, "daily_image_limit"),
-         "tts": ("tts_day", "tts_count", lambda: DAILY_TTS, "daily_voice_limit")}
+# (عمود اليوم، عمود العدد، حد المجاني، حد Pro، كود الخطأ). Pro = عمود subscribed في users
+QUOTA = {"chat": ("usage_day", "usage_count", lambda: DAILY_REQUESTS, lambda: PRO_DAILY_REQUESTS, "daily_limit"),
+         "img": ("img_day", "img_count", lambda: DAILY_IMAGES, lambda: PRO_DAILY_IMAGES, "daily_image_limit"),
+         "tts": ("tts_day", "tts_count", lambda: DAILY_TTS, lambda: PRO_DAILY_TTS, "daily_voice_limit")}
+UNLIMITED = 10 ** 9  # الحد 0 معناه بدون حد
+
+
+def is_pro(u) -> bool:
+    return bool(u["subscribed"])
 
 
 def left(u, kind="chat"):
-    day_col, cnt_col, limit, _ = QUOTA[kind]
-    if limit() == 0:
+    day_col, cnt_col, free, pro, _ = QUOTA[kind]
+    limit = pro() if is_pro(u) else free()
+    if limit == 0:
         return None
     used = u[cnt_col] if u[day_col] == today() else 0
-    return max(0, limit() - used)
+    return max(0, limit - used)
 
 
 @app.post("/api/auth/register")
@@ -263,8 +275,36 @@ def me(u=Depends(current_user)):
     return {"email": u["email"], "display_name": u["display_name"], "home_ws": u["home_ws"],
             "role": u["role"], "country": u["country"],
             "created": u["created"], "conversations": convs,
-            "requests_left": left(u), "daily_limit": DAILY_REQUESTS,
-            "images_left": left(u, "img"), "daily_images": DAILY_IMAGES}
+            "plan": "pro" if is_pro(u) else "free", "pro_interest": bool(u["pro_interest"]),
+            # الحدود مخفية في الواجهة (استخدام عادل)، بس بنرجّعها للعملاء القديمة
+            "requests_left": left(u), "daily_limit": PRO_DAILY_REQUESTS if is_pro(u) else DAILY_REQUESTS,
+            "images_left": left(u, "img"), "daily_images": PRO_DAILY_IMAGES if is_pro(u) else DAILY_IMAGES}
+
+
+# ---------- الخطط ----------
+PLANS = [
+    {"id": "free", "name": "مجاني", "price": "0", "period": "", "features": [
+        "كل مساحات العمل السبعة", "بحث على النت وصور من الشات", "اختيار تلقائي للنموذج حسب الطلب",
+        "استخدام يومي عادل من غير عداد"]},
+    {"id": "pro", "name": "Pro", "price": "", "period": "شهريًا", "features": [
+        "أقوى نموذج في كل رد", "صور أكتر كل يوم", "أولوية وقت الضغط", "استخدام أكبر بكتير قبل أي تهدئة"]},
+]
+
+
+@app.get("/api/plans")
+def plans():
+    """الخطط للويب والتطبيق. السعر فاضي لحد ما الدفع يتربط."""
+    return {"plans": PLANS, "checkout": False}
+
+
+@app.post("/api/me/upgrade")
+def upgrade(u=Depends(current_user)):
+    """الدفع لسه مش متربط: بنسجل إن المستخدم عايز Pro علشان نبلّغه أول ما يتاح."""
+    if is_pro(u):
+        return {"status": "pro"}
+    with db() as c:
+        c.execute("UPDATE users SET pro_interest=? WHERE id=?", (time.time(), u["id"]))
+    return {"status": "waitlist"}
 
 
 # ---------- الحساب والإعدادات ----------
@@ -348,21 +388,22 @@ def workspaces(u=Depends(current_user)):
 # ---------- حد الاستخدام اليومي ----------
 def take_quota(uid: int, kind: str = "chat") -> bool:
     """يخصم وحدة من حد اليوم بشكل ذري. يرفع 429 لو خلص الحد."""
-    day_col, cnt_col, limit, code = QUOTA[kind]
-    if limit() == 0:
+    day_col, cnt_col, free, pro, code = QUOTA[kind]
+    if free() == 0 and pro() == 0:
         return False
     d = today()
-    with db() as c:
+    with db() as c:  # الحد حسب الخطة بيتقرا من نفس الصف، فالخصم ذرّي من غير قراءة قبله
         cur = c.execute(
             f"UPDATE users SET {cnt_col} = CASE WHEN {day_col}=? THEN {cnt_col}+1 ELSE 1 END, {day_col}=? "
-            f"WHERE id=? AND (COALESCE({day_col},'')<>? OR {cnt_col}<?)", (d, d, uid, d, limit()))
+            f"WHERE id=? AND (COALESCE({day_col},'')<>? OR {cnt_col} < CASE WHEN subscribed=1 THEN ? ELSE ? END)",
+            (d, d, uid, d, pro() or UNLIMITED, free() or UNLIMITED))
         if cur.rowcount == 0:
             raise HTTPException(429, code)
         return True
 
 
 def refund_quota(uid: int, kind: str = "chat"):
-    day_col, cnt_col, _, _ = QUOTA[kind]
+    day_col, cnt_col = QUOTA[kind][:2]
     with db() as c:
         c.execute(f"UPDATE users SET {cnt_col}={cnt_col}-1 WHERE id=? AND {day_col}=? AND {cnt_col}>0", (uid, today()))
 
@@ -808,7 +849,7 @@ async def prepare_chat(body: "ChatIn", u) -> dict:
     atts = decode_attachments(body.attachments)
     if not text and not atts:
         raise HTTPException(400, "اكتب رسالة أو ارفق ملف")
-    tier = ws["tier"] or pick_tier(text)
+    tier = "strong" if is_pro(u) else ws["tier"] or pick_tier(text)  # Pro: أقوى نموذج دايمًا
     if atts and tier == "fast":  # الصور والملفات تحتاج نموذج أقوى من السريع
         tier = "balanced"
     model = MODELS[tier]

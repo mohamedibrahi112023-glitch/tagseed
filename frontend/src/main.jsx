@@ -4,6 +4,7 @@ import Chat from "./App.jsx";
 import Account from "./Account.jsx";
 import Auth from "./Auth.jsx";
 import Limit from "./Limit.jsx";
+import Plans from "./Plans.jsx";
 import Studio from "./Studio.jsx";
 import Workspaces from "./Workspaces.jsx";
 import { api, getToken, setToken } from "./api.js";
@@ -44,6 +45,7 @@ function Root() {
   if (!authed) return <Auth onDone={afterLogin} />;
   if (!me) return <div className="boot">جاري التحميل...</div>;
   if (hash === "#/limit") return <Limit />;
+  if (hash === "#/plans") return <Plans me={me} refreshMe={loadMe} />;
   if (hash === "#/account") return <Account me={me} categories={TITLES} refreshMe={loadMe} onLogout={logout} />;
   if (hash === "#/studio") return <Studio />;
   if (hash.startsWith("#/chat/")) {

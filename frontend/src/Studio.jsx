@@ -16,7 +16,6 @@ export default function Studio() {
   const [tool, setTool] = useState("select");
   const [adj, setAdj] = useState({ b: 0, c: 0, s: 0 });
   const [, tick] = useState(0);
-  const [imagesLeft, setImagesLeft] = useState(null);
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState("");
@@ -74,7 +73,6 @@ export default function Studio() {
     sendToChat(from.returnTo, from.cid, att);
   };
 
-  useEffect(() => { api("/me").then((m) => setImagesLeft(m.images_left)).catch(() => {}); }, []);
 
   useEffect(() => {
     const c = cv.current;
@@ -107,7 +105,6 @@ export default function Studio() {
     try {
       const d = await api("/images", { method: "POST", body: JSON.stringify(payload) });
       await addDataUrl(d.image, "صورة AI");
-      setImagesLeft(d.images_left);
       setAiPrompt("");
     } catch (e) {
       setAiError(e.message === "daily_image_limit" ? "وصلت لحد الصور اليومي، يتجدد بكرة." : e.message);
@@ -218,7 +215,6 @@ export default function Studio() {
               {aiBusy ? "جاري التنفيذ..." : "ولّد صورة جديدة"}
             </button>
             <button type="button" className="tool" disabled={aiBusy || !aiPrompt.trim()} onClick={aiEdit}>عدّل الصورة المحددة</button>
-            {imagesLeft !== null && <p className="hint">صور اليوم المتبقية: {imagesLeft}</p>}
             {aiError && <p className="err" role="alert">{aiError}</p>}
           </div>
           <h3>تعديلات الصورة</h3>

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -83,7 +85,7 @@ class Reply extends StatelessWidget {
             _ReplyImage(api: api, id: a['id'] as String),
             const SizedBox(height: TagseedSpace.s2),
           ],
-        if (shown.isNotEmpty) Prose(text: shown),
+        if (shown.isNotEmpty) msg.streaming ? _StreamingProse(text: shown) : Prose(text: shown),
         if (waiting) const Typing(),
         if (!msg.streaming && (shown.isNotEmpty || msg.stopped))
           Padding(
@@ -101,6 +103,38 @@ class Reply extends StatelessWidget {
           ),
       ],
     );
+  }
+}
+
+/// أثناء البث: مؤشر كتابة بيرمش ورا آخر كلمة (جوه النص نفسه علشان يمشي معاه)
+class _StreamingProse extends StatefulWidget {
+  const _StreamingProse({required this.text});
+  final String text;
+
+  @override
+  State<_StreamingProse> createState() => _StreamingProseState();
+}
+
+class _StreamingProseState extends State<_StreamingProse> {
+  late final Timer _blink = Timer.periodic(const Duration(milliseconds: 500), (_) => setState(() => _on = !_on));
+  bool _on = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _blink; // يبدأ الرمش
+  }
+
+  @override
+  void dispose() {
+    _blink.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.of(context).disableAnimations;
+    return Prose(text: '${widget.text}${still || _on ? ' ▍' : ''}');
   }
 }
 

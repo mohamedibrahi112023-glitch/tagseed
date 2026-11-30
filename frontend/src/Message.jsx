@@ -42,8 +42,9 @@ const MD = {
   table: ({ children }) => <div className="md-table"><table>{children}</table></div>,
 };
 
-export function Prose({ text }) {
-  return <div className="prose"><Markdown remarkPlugins={[remarkGfm]} components={MD}>{text}</Markdown></div>;
+export function Prose({ text, streaming = false }) {
+  // أثناء البث فيه مؤشر كتابة بيتحرك ورا آخر كلمة
+  return <div className={streaming ? "prose streaming" : "prose"}><Markdown remarkPlugins={[remarkGfm]} components={MD}>{text}</Markdown></div>;
 }
 
 const STEP_TEXT = {

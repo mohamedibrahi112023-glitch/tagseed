@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, streamChat } from "./api.js";
 import { Prose, Steps, useCopy, visibleText } from "./Message.jsx";
+import { INTENT_TEXT, IntentIcon, greeting, guessIntent } from "./intent.jsx";
+import { ThemeToggle } from "./theme.jsx";
 import {
   ACCEPT, LIMITS, attachmentUrl, canSpeak, fmtSize, kindOf, loadLimits, prepareFile,
   recordingToAttachment, speak, startRecording, stopSpeaking,
@@ -26,8 +28,8 @@ const SUGGEST = {
   decor: ["صمملي ريسبشن صغير مودرن بألوان دافية", "إزاي أوزّع الأثاث في أوضة نوم ٣ في ٤؟", "ألوان حيطان تنفع مع أرضية خشب غامق"],
   "image-studio": ["شارع في القاهرة القديمة وقت المغرب، صورة واقعية", "زجاجة عطر على رخام أبيض بإضاءة استوديو", "قطة لابسة نضارة شمس على البحر"],
   "image-analysis": ["ارفع صورة منتج وأنا أكتبلك وصف ليه للبيع", "ارفع صورة إيصال وأنا أطلعلك البنود والإجمالي", "ارفع صورة أوضة وأنا أقولك إزاي تتحسّن"],
-  code: ["راجع الكود ده وقولي فيه مشاكل إيه:", "اشرحلي الفرق بين REST وGraphQL بمثال", "صمملي قاعدة بيانات لمتجر أونلاين"],
-  research: ["إيه آخر الأرقام عن التجارة الإلكترونية في مصر؟", "اكتبلي مخطط دراسة جدوى لكافيه صغير", "قارنلي بين Flutter وReact Native في ٢٠٢٦"],
+  code: ["راجع الكود ده وقولي فيه مشاكل إيه:", "اشرحلي الفرق بين REST و GraphQL بمثال", "صمملي قاعدة بيانات لمتجر أونلاين"],
+  research: ["إيه آخر الأرقام عن التجارة الإلكترونية في مصر؟", "اكتبلي مخطط دراسة جدوى لكافيه صغير", "قارنلي بين Flutter و React Native في ٢٠٢٦"],
 };
 
 function Reply({ m, i, speaking, onSay, onEdit }) {
@@ -39,7 +41,7 @@ function Reply({ m, i, speaking, onSay, onEdit }) {
       {m.attachments?.length > 0 && (
         <div className="atts">{m.attachments.map((a) => <Attachment key={a.id || a.key} a={a} onEdit={onEdit} />)}</div>
       )}
-      {shown ? <Prose text={shown} /> : m.streaming && !m.steps?.some((s) => s.status === "running") && (
+      {shown ? <Prose text={shown} streaming={m.streaming} /> : m.streaming && !m.steps?.some((s) => s.status === "running") && (
         <div className="typing" role="status" aria-label="بيكتب"><span /><span /><span /></div>
       )}
       {!m.streaming && (
@@ -104,6 +106,9 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
   const [voiceReplies, setVoiceReplies] = useState(() => readFlag(VOICE_KEY, false));
   const [speaking, setSpeaking] = useState(null); // { i, state: "loading" | "playing" }
   const endRef = useRef(null);
+  const feedRef = useRef(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const [focused, setFocused] = useState(false);
   const fileRef = useRef(null);
   const inputRef = useRef(null);
   const abortRef = useRef(null);
@@ -112,7 +117,11 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
 
   const loadConvs = () => api(`/conversations?workspace=${ws}`).then(setConvs).catch(() => {});
   useEffect(() => { setCid(null); setMsgs([]); loadConvs(); }, [ws]);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs, busy]);
+  // بننزل مع الرد بس لو المستخدم أصلًا تحت، علشان لو طلع يقرا حاجة ما نشدّهوش
+  useEffect(() => { if (atBottom) endRef.current?.scrollIntoView({ block: "end" }); }, [msgs, busy]);
+  const onFeedScroll = (e) => { const el = e.currentTarget; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120); };
+  const toLatest = () => { setAtBottom(true); endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); };
+  const intent = guessIntent(text);
   useEffect(() => { loadLimits(); return () => { stopSpeaking(); abortRef.current?.abort(); }; }, []);
   // الخانة بتكبر مع الكلام لحد 200px
   useEffect(() => {
@@ -174,6 +183,7 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
     setText(""); setPending([]); setBusy(true); setError(""); stopSpeaking();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    setAtBottom(true); // رسالة جديدة: نتابع الرد لحد ما المستخدم يطلع لفوق
     const prevCid = cid;
     const i = msgsRef.current.length + 1; // مكان رد المساعد
     setMsgs((m) => [...m, { role: "user", content: message, attachments: atts },
@@ -260,7 +270,9 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
           </nav>
         </div>
         <div className="side-foot">
-          {me.requests_left !== null && <div className="trial">طلبات اليوم المتبقية: {me.requests_left} من {me.daily_limit}</div>}
+          {me.plan === "pro"
+            ? <span className="pro-badge side">Pro</span>
+            : <a className="side-upgrade" href="#/plans">جرّب Pro: أقوى نموذج وصور أكتر</a>}
           <a className="item side-account" href="#/account">
             <span className="avatar sm" aria-hidden="true">{(me.display_name || me.email).trim().charAt(0).toUpperCase()}</span>
             <span>حسابي والإعدادات</span>
@@ -283,16 +295,22 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
               {voiceReplies ? "قراءة الردود: شغّالة" : "قراءة الردود بالصوت"}
             </button>
           )}
+          <ThemeToggle className={canSpeak() ? "" : "push"} />
         </header>
-        <div className="feed">
+        <div className="feed" ref={feedRef} onScroll={onFeedScroll}>
           {msgs.length === 0 && (
             <div className="empty">
               <img src="/logo.png" alt="" />
-              <h1>{title}</h1>
-              <p>اكتب، أو ارفق صورة أو ملف، أو اضغط على الميكروفون واتكلم.</p>
+              <h1>{greeting(me.display_name)}</h1>
+              <p>إنت في <strong>{title}</strong>. اكتب، أو ارفق ملف، أو اتكلم بصوتك.</p>
               {SUGGEST[ws] && (
                 <div className="suggest" aria-label="اقتراحات للبداية">
-                  {SUGGEST[ws].map((s) => <button key={s} type="button" onClick={() => suggest(s)}>{s}</button>)}
+                  {SUGGEST[ws].map((s) => (
+                    <button key={s} type="button" onClick={() => suggest(s)}>
+                      <span className={`suggest-ico ${guessIntent(s) || "write"}`}><IntentIcon kind={guessIntent(s)} size={18} /></span>
+                      <span>{s}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -310,6 +328,11 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
           {error && <div className="err" role="alert">{error}</div>}
           <div ref={endRef} />
         </div>
+        {!atBottom && msgs.length > 0 && (
+          <button type="button" className="to-latest" onClick={toLatest} aria-label="انزل لآخر رسالة">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+          </button>
+        )}
         {dragging && <div className="drop-hint" aria-hidden="true">أفلت الملفات هنا لإرفاقها</div>}
         <div className="composer-wrap">
           {pending.length > 0 && (
@@ -323,6 +346,10 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
               ))}
             </div>
           )}
+          <div className="composer-hint" aria-live="polite">
+            {intent && !busy && <span className={`intent ${intent}`} key={intent}><IntentIcon kind={intent} />{INTENT_TEXT[intent]}</span>}
+            {focused && !intent && !busy && <span className="keys"><kbd>Enter</kbd> للإرسال، و<kbd>Shift</kbd>+<kbd>Enter</kbd> لسطر جديد</span>}
+          </div>
           {rec ? (
             <div className="composer recording" role="status">
               <span className="rec-dot" aria-hidden="true" />
@@ -332,7 +359,7 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
               <button type="button" onClick={finishRecording}>إرسال الصوت</button>
             </div>
           ) : (
-            <div className="composer">
+            <div className={`composer ${text.trim() || pending.length ? "has-text" : ""}`}>
               <button type="button" className="icon-btn" onClick={() => fileRef.current?.click()} disabled={busy}
                 aria-label="إرفاق ملف أو صورة" title="إرفاق ملف أو صورة">
                 <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M16.5 6.5l-7.8 7.8a2 2 0 102.8 2.8l7.8-7.8a4 4 0 10-5.7-5.7l-8 8a6 6 0 108.5 8.5l6.4-6.4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
@@ -341,6 +368,7 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
                 onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
               <textarea ref={inputRef} rows={1} value={text} placeholder="اكتب رسالتك..." aria-label="رسالتك"
                 onChange={(e) => setText(e.target.value)} onPaste={onPaste}
+                onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
               {busy ? (
                 <button type="button" className="icon-btn stop" onClick={stop} aria-label="إيقاف الرد" title="إيقاف الرد">

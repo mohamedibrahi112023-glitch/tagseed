@@ -290,3 +290,77 @@ textarea:focus{outline:none;border-color:var(--focus)}
 .composer .icon-btn.send{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
 .composer .icon-btn.stop{background:var(--surface);color:var(--ink);border-color:var(--border-strong)}
 [dir="ltr"] .composer .icon-btn.send svg{transform:scaleX(-1)}
+
+/* Theme toggle */
+.theme-toggle{flex-shrink:0;width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid var(--nav-hover);background:transparent;color:var(--nav-ink);cursor:pointer;transition:background var(--dur-fast) ease}
+.theme-toggle:hover{background:var(--nav-hover)}
+.theme-toggle.push{margin-inline-start:auto}
+.theme-toggle.on-page{border-color:var(--border-soft);color:var(--ink)}
+.theme-toggle.on-page:hover{background:var(--surface)}
+.theme-toggle svg{transition:transform var(--dur-slow) ease}
+.theme-toggle:active svg{transform:rotate(-30deg)}
+
+/* Plans, Pro and upgrade entry points */
+a.brand{color:inherit;text-decoration:none}
+.pro-badge{display:inline-flex;align-items:center;padding:2px 12px;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);font-weight:var(--w-bold);font-size:var(--fs-md)}
+.pro-badge.side{align-self:flex-start;margin:4px 6px}
+.upgrade-link{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border-radius:var(--r-pill);border:2px solid var(--accent);color:var(--ink);font-weight:var(--w-semibold);text-decoration:none}
+.upgrade-link:hover{background:var(--surface)}
+.side-upgrade{display:block;margin-bottom:4px;padding:10px 12px;border-radius:var(--r-md);border:1px solid var(--nav-hover);color:var(--nav-ink);font-size:var(--fs-md);text-decoration:none;line-height:var(--lh-tight)}
+.side-upgrade:hover{background:var(--nav-hover)}
+.plans-page{gap:var(--sp-8)}
+.plans-head{max-width:640px}
+.plans-head h1{font-size:var(--fs-3xl);line-height:var(--lh-tight)}
+.plans-head p{margin:var(--sp-3) 0 0;color:var(--ink-muted);line-height:var(--lh-body);font-size:var(--fs-lg)}
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:var(--sp-5);max-width:880px}
+.plan{background:var(--surface);border-radius:var(--r-xl);padding:28px;display:flex;flex-direction:column;gap:var(--sp-4);border:2px solid transparent}
+.plan.featured{border-color:var(--accent)}
+.plan h2{margin:0;font-size:var(--fs-xl)}
+.plan-price{margin:0;color:var(--ink-muted)}
+.plan-price strong{font-size:var(--fs-3xl);color:var(--ink);margin-inline-end:4px}
+.plan ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.plan li{display:flex;gap:10px;align-items:flex-start;line-height:1.6}
+.plan li svg{color:var(--success);flex-shrink:0;margin-top:4px}
+.plan-cta{margin-top:auto;padding-top:var(--sp-2)}
+.plan-current{font-weight:var(--w-bold);color:var(--ink-muted)}
+.plan-wait{margin:0;color:var(--success);font-weight:var(--w-semibold);line-height:1.6}
+.plan-card{flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.plan-card .hint{margin-top:4px}
+
+/* Composer: one card that wakes up on focus */
+.composer-wrap{padding:0 var(--sp-4) var(--sp-4)}
+.composer:not(.recording){margin:0;padding:6px;gap:2px;align-items:flex-end;background:var(--surface-raised);border:2px solid var(--border-soft);border-radius:22px;transition:border-color var(--dur-base) ease,box-shadow var(--dur-base) ease}
+.composer:not(.recording):focus-within{border-color:var(--focus);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 28%,transparent)}
+.composer textarea{border:0;background:transparent;padding:11px 8px;min-height:44px;border-radius:0;line-height:1.6}
+.composer textarea:focus{border:0}
+.composer .icon-btn{width:var(--ctl-min);height:var(--ctl-min);border:0;border-radius:50%;background:transparent;color:var(--ink-muted)}
+.composer .icon-btn:hover:not(:disabled){background:var(--surface);color:var(--ink)}
+.composer .icon-btn.mic{background:transparent;color:var(--ink)}
+.composer .icon-btn.send{background:var(--primary);color:var(--on-primary);animation:pop var(--dur-base) ease-out}
+.composer .icon-btn.send:hover{background:var(--primary);filter:brightness(1.12)}
+.composer .icon-btn.stop{background:var(--surface);color:var(--ink)}
+@keyframes pop{from{transform:scale(.6);opacity:0}}
+.composer-hint{min-height:30px;display:flex;align-items:center;padding:0 var(--sp-3) 6px;font-size:var(--fs-sm);color:var(--ink-subtle)}
+.intent{display:inline-flex;align-items:center;gap:6px;padding:3px 12px;border-radius:var(--r-pill);background:var(--surface);color:var(--ink);font-weight:var(--w-semibold);animation:rise var(--dur-base) ease-out}
+.intent.image svg{color:var(--accent)}
+.intent.search svg{color:var(--success)}
+
+/* Empty state suggestions with what each one will do */
+.empty h1{font-size:var(--fs-2xl)}
+.empty strong{color:var(--ink)}
+.suggest button{display:flex;align-items:center;gap:var(--sp-3);padding-block:10px}
+.suggest-ico{flex-shrink:0;width:34px;height:34px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;background:var(--bg);color:var(--ink)}
+.suggest-ico.image{background:var(--accent);color:var(--on-accent)}
+.suggest-ico.search{background:var(--primary);color:var(--on-primary)}
+
+/* Messages arrive, replies type with a caret */
+.msg{animation:rise var(--dur-slow) ease-out both}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}}
+.prose.streaming>:last-child:not(ul):not(ol):not(.code):not(.md-table)::after,
+.prose.streaming>:is(ul,ol):last-child>li:last-child::after{content:"";display:inline-block;width:2px;height:1.15em;margin-inline-start:3px;vertical-align:-.2em;background:var(--accent);animation:caret 1s steps(2,start) infinite}
+@keyframes caret{to{visibility:hidden}}
+.prose :not(pre)>code{direction:ltr;unicode-bidi:isolate;overflow-wrap:anywhere}
+.to-latest{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);z-index:3;width:40px;height:40px;border-radius:50%;border:1px solid var(--border-soft);background:var(--surface-raised);color:var(--ink);display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 2px 8px color-mix(in srgb,var(--ink) 18%,transparent);animation:rise var(--dur-base) ease-out}
+@media(prefers-reduced-motion:reduce){.msg,.intent,.to-latest,.composer .icon-btn.send{animation:none}.prose.streaming>*::after,.prose.streaming li::after{animation:none}}
+@media(max-width:700px){.composer-wrap{padding:0 var(--sp-2) var(--sp-2)}.chat-title{gap:var(--sp-2)}.plans-head h1{font-size:var(--fs-2xl)}.to-latest{bottom:110px}}
+.keys kbd{direction:ltr;unicode-bidi:isolate;font:inherit;font-size:var(--fs-xs);padding:1px 6px;margin-inline:2px;border-radius:6px;border:1px solid var(--border-soft);background:var(--surface);color:var(--ink-muted)}

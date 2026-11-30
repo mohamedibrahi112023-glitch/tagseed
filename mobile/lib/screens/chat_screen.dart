@@ -5,8 +5,11 @@ import 'package:flutter/services.dart';
 
 import '../api/api.dart';
 import '../theme/theme.dart';
+import '../theme/theme_mode.dart';
 import '../widgets/brand.dart';
+import '../widgets/intent.dart';
 import '../widgets/reply.dart';
+import 'plans_screen.dart';
 
 // بدايات جاهزة لكل مساحة (نفس الويب: frontend/src/App.jsx)
 const _suggest = {
@@ -15,13 +18,23 @@ const _suggest = {
   'decor': ['صمملي ريسبشن صغير مودرن بألوان دافية', 'إزاي أوزّع الأثاث في أوضة نوم ٣ في ٤؟', 'ألوان حيطان تنفع مع أرضية خشب غامق'],
   'image-studio': ['شارع في القاهرة القديمة وقت المغرب، صورة واقعية', 'زجاجة عطر على رخام أبيض بإضاءة استوديو', 'قطة لابسة نضارة شمس على البحر'],
   'image-analysis': ['إيه اللي تقدر تحلله في صورة منتج؟', 'إزاي أصوّر منتج علشان يبان أحسن؟', 'إيه الفرق بين تحليل الصورة وتعديلها؟'],
-  'code': ['راجع الكود ده وقولي فيه مشاكل إيه:', 'اشرحلي الفرق بين REST وGraphQL بمثال', 'صمملي قاعدة بيانات لمتجر أونلاين'],
-  'research': ['إيه آخر الأرقام عن التجارة الإلكترونية في مصر؟', 'اكتبلي مخطط دراسة جدوى لكافيه صغير', 'قارنلي بين Flutter وReact Native في ٢٠٢٦'],
+  'code': ['راجع الكود ده وقولي فيه مشاكل إيه:', 'اشرحلي الفرق بين REST و GraphQL بمثال', 'صمملي قاعدة بيانات لمتجر أونلاين'],
+  'research': ['إيه آخر الأرقام عن التجارة الإلكترونية في مصر؟', 'اكتبلي مخطط دراسة جدوى لكافيه صغير', 'قارنلي بين Flutter و React Native في ٢٠٢٦'],
 };
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key, required this.api, required this.workspace, required this.title, required this.spaces});
+  const ChatScreen({
+    super.key,
+    required this.api,
+    required this.theme,
+    required this.me,
+    required this.workspace,
+    required this.title,
+    required this.spaces,
+  });
   final Api api;
+  final ThemeController theme;
+  final Map<String, dynamic> me;
   final String workspace;
   final String title;
   final List<Map<String, dynamic>> spaces;
@@ -45,6 +58,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _input.addListener(() => setState(() {}));
+    _inputFocus.addListener(() => setState(() {})); // إطار خانة الكتابة بيتغيّر مع التركيز
     _loadConvs();
   }
 
@@ -177,20 +191,31 @@ class _ChatScreenState extends State<ChatScreen> {
     final c = context.colors;
     final wide = MediaQuery.sizeOf(context).width >= TagseedLayout.narrow;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title, overflow: TextOverflow.ellipsis)),
+      appBar: AppBar(
+        title: Text(widget.title, overflow: TextOverflow.ellipsis),
+        actions: [ThemeToggle(controller: widget.theme, color: c.navInk), const SizedBox(width: TagseedSpace.s1)],
+      ),
       drawer: _Sidebar(
         spaces: widget.spaces,
         current: widget.workspace,
         convs: _convs,
         cid: _cid,
+        isPro: widget.me['plan'] == 'pro',
         onNew: _fresh,
         onOpen: _open,
         onSpace: (ws) {
           Navigator.of(context)
             ..pop()
             ..pushReplacement(MaterialPageRoute(
-              builder: (_) => ChatScreen(api: widget.api, workspace: ws['id'] as String, title: ws['title'] as String, spaces: widget.spaces),
+              builder: (_) => ChatScreen(
+                  api: widget.api, theme: widget.theme, me: widget.me,
+                  workspace: ws['id'] as String, title: ws['title'] as String, spaces: widget.spaces),
             ));
+        },
+        onPlans: () {
+          Navigator.of(context)
+            ..pop()
+            ..push(MaterialPageRoute(builder: (_) => PlansScreen(api: widget.api, theme: widget.theme, me: widget.me)));
         },
         onHome: () => Navigator.of(context)
           ..pop()
@@ -216,8 +241,9 @@ class _ChatScreenState extends State<ChatScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: TagseedLayout.reading),
               child: Padding(
-                padding: EdgeInsets.all(wide ? TagseedSpace.s4 : TagseedSpace.s3),
-                child: _composer(context),
+                padding: EdgeInsets.fromLTRB(wide ? TagseedSpace.s4 : TagseedSpace.s2, 0,
+                    wide ? TagseedSpace.s4 : TagseedSpace.s2, wide ? TagseedSpace.s4 : TagseedSpace.s2),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [_hint(context), _composer(context)]),
               ),
             ),
           ),
@@ -234,7 +260,10 @@ class _ChatScreenState extends State<ChatScreen> {
       padding: const EdgeInsets.all(TagseedSpace.s4),
       itemCount: items.length,
       separatorBuilder: (_, _) => const SizedBox(height: TagseedSpace.s4),
-      itemBuilder: (_, i) => items[i].isUser ? UserBubble(msg: items[i]) : Reply(msg: items[i], api: widget.api),
+      itemBuilder: (_, i) => _Arrive(
+        key: ObjectKey(items[i]),
+        child: items[i].isUser ? UserBubble(msg: items[i]) : Reply(msg: items[i], api: widget.api),
+      ),
     );
   }
 
@@ -244,14 +273,21 @@ class _ChatScreenState extends State<ChatScreen> {
       padding: const EdgeInsets.all(TagseedSpace.s6),
       children: [
         const SizedBox(height: TagseedSpace.s8),
-        Center(child: Image.asset('assets/logo.png', width: 80)),
-        const SizedBox(height: TagseedSpace.s3),
-        Text(widget.title,
+        Center(child: Image.asset('assets/logo.png', width: 72)),
+        const SizedBox(height: TagseedSpace.s4),
+        Text(greeting(widget.me['display_name'] as String?),
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: TagseedSize.s2xl, fontWeight: TagseedFont.bold)),
-        const SizedBox(height: TagseedSpace.s1),
-        Text('اكتب سؤالك أو اطلب صورة، والمساعد هيدوّر على النت لو محتاج.',
-            textAlign: TextAlign.center, style: TextStyle(color: c.inkSubtle)),
+        const SizedBox(height: TagseedSpace.s2),
+        Text.rich(
+          TextSpan(children: [
+            const TextSpan(text: 'إنت في '),
+            TextSpan(text: widget.title, style: TextStyle(color: c.ink, fontWeight: TagseedFont.bold)),
+            const TextSpan(text: '. اكتب سؤالك أو اطلب صورة.'),
+          ]),
+          textAlign: TextAlign.center,
+          style: TextStyle(color: c.inkSubtle),
+        ),
         const SizedBox(height: TagseedSpace.s6),
         for (final s in _suggest[widget.workspace] ?? const <String>[])
           Padding(
@@ -266,8 +302,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 borderRadius: BorderRadius.circular(TagseedRadius.md),
                 onTap: () => _useSuggestion(s),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s4, vertical: TagseedSpace.s3),
-                  child: Text(s),
+                  padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 10),
+                  child: Row(children: [
+                    _IntentBadge(intent: guessIntent(s)),
+                    const SizedBox(width: TagseedSpace.s3),
+                    Expanded(child: Text(s)),
+                  ]),
                 ),
               ),
             ),
@@ -276,58 +316,152 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// تلميح فوق خانة الكتابة: الإيجنت غالبًا هيعمل إيه
+  Widget _hint(BuildContext context) {
+    final c = context.colors;
+    final intent = _busy ? null : guessIntent(_input.text);
+    return SizedBox(
+      height: 30,
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: AnimatedSwitcher(
+          duration: TagseedMotion.base,
+          transitionBuilder: (child, a) => FadeTransition(
+            opacity: a,
+            child: SlideTransition(position: Tween(begin: const Offset(0, .3), end: Offset.zero).animate(a), child: child),
+          ),
+          child: intent == null
+              ? const SizedBox.shrink()
+              : Container(
+                  key: ValueKey(intent),
+                  margin: const EdgeInsetsDirectional.only(start: TagseedSpace.s2),
+                  padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 3),
+                  decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(TagseedRadius.pill)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(intentIcon(intent), size: 16, color: intent == AskKind.image ? c.accent : c.success),
+                    const SizedBox(width: 6),
+                    Text(intentText[intent]!, style: TextStyle(fontSize: TagseedSize.sm, fontWeight: TagseedFont.semibold, color: c.ink)),
+                  ]),
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// خانة الكتابة: كارت واحد بيصحى لما تركّز فيه، وزرار الإرسال بيظهر مع أول حرف
   Widget _composer(BuildContext context) {
     final c = context.colors;
     final canSend = _input.text.trim().isNotEmpty;
-    return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-      Expanded(
-        child: Focus(
-          // Enter يبعت، وShift+Enter سطر جديد (للويب والكمبيوتر)
-          onKeyEvent: (_, e) {
-            if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
-              _send();
-              return KeyEventResult.handled;
-            }
-            return KeyEventResult.ignored;
-          },
-          child: TextField(
-            controller: _input,
-            focusNode: _inputFocus,
-            minLines: 1,
-            maxLines: 6,
-            textInputAction: TextInputAction.newline,
-            decoration: const InputDecoration(hintText: 'اكتب رسالتك...'),
+    final focused = _inputFocus.hasFocus;
+    final circle = WidgetStatePropertyAll<OutlinedBorder>(const CircleBorder());
+    return AnimatedContainer(
+      duration: TagseedMotion.base,
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: c.surfaceRaised,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: focused ? c.focus : c.borderSoft, width: 2),
+        boxShadow: focused ? [BoxShadow(color: c.accent.withValues(alpha: .28), spreadRadius: 4)] : const [],
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        Expanded(
+          child: Focus(
+            // Enter يبعت، وShift+Enter سطر جديد (للويب والكمبيوتر)
+            onKeyEvent: (_, e) {
+              if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
+                _send();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: TextField(
+              controller: _input,
+              focusNode: _inputFocus,
+              minLines: 1,
+              maxLines: 6,
+              textInputAction: TextInputAction.newline,
+              style: const TextStyle(height: 1.6),
+              decoration: const InputDecoration(
+                hintText: 'اكتب رسالتك...',
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 10),
+              ),
+            ),
           ),
         ),
-      ),
-      const SizedBox(width: TagseedSpace.s2),
-      SizedBox.square(
-        dimension: TagseedControl.comfy,
-        child: _busy
-            ? IconButton.outlined(
-                tooltip: 'إيقاف الرد',
-                onPressed: _stopReply,
-                style: IconButton.styleFrom(
-                  side: BorderSide(color: c.borderStrong, width: 2),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                icon: Icon(Icons.stop_rounded, color: c.ink),
-              )
-            : IconButton.filled(
-                tooltip: 'إرسال',
-                onPressed: canSend ? _send : null,
-                style: IconButton.styleFrom(
-                  backgroundColor: c.primary,
-                  foregroundColor: c.onPrimary,
-                  disabledBackgroundColor: c.primary.withValues(alpha: .4),
-                  disabledForegroundColor: c.onPrimary,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                // arrow_forward بيتقلب لوحده في RTL فيشاور للشمال، اتجاه الكتابة
-                icon: const Icon(Icons.arrow_forward_rounded),
-              ),
-      ),
-    ]);
+        SizedBox.square(
+          dimension: TagseedControl.min,
+          child: AnimatedSwitcher(
+            duration: TagseedMotion.base,
+            transitionBuilder: (child, a) => ScaleTransition(scale: CurvedAnimation(parent: a, curve: Curves.easeOutBack), child: child),
+            child: _busy
+                ? IconButton(
+                    key: const ValueKey('stop'),
+                    tooltip: 'إيقاف الرد',
+                    onPressed: _stopReply,
+                    style: ButtonStyle(shape: circle, backgroundColor: WidgetStatePropertyAll(c.surface)),
+                    icon: Icon(Icons.stop_rounded, color: c.ink),
+                  )
+                : canSend
+                    ? IconButton(
+                        key: const ValueKey('send'),
+                        tooltip: 'إرسال',
+                        onPressed: _send,
+                        style: ButtonStyle(
+                          shape: circle,
+                          backgroundColor: WidgetStatePropertyAll(c.primary),
+                          foregroundColor: WidgetStatePropertyAll(c.onPrimary),
+                        ),
+                        // arrow_forward بيتقلب لوحده في RTL فيشاور للشمال، اتجاه الكتابة
+                        icon: const Icon(Icons.arrow_forward_rounded),
+                      )
+                    : const SizedBox.shrink(key: ValueKey('idle')),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// الرسالة الجديدة بتطلع بهدوء من تحت (ومن غير حركة لو الجهاز طالب كده)
+class _Arrive extends StatelessWidget {
+  const _Arrive({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.of(context).disableAnimations) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: TagseedMotion.slow,
+      curve: Curves.easeOut,
+      builder: (_, t, c) => Opacity(opacity: t, child: Transform.translate(offset: Offset(0, 6 * (1 - t)), child: c)),
+      child: child,
+    );
+  }
+}
+
+class _IntentBadge extends StatelessWidget {
+  const _IntentBadge({required this.intent});
+  final AskKind? intent;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final (bg, fg) = switch (intent) {
+      AskKind.image => (c.accent, c.onAccent),
+      AskKind.search => (c.primary, c.onPrimary),
+      _ => (c.bg, c.ink),
+    };
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
+      child: Icon(intentIcon(intent), size: 18, color: fg),
+    );
   }
 }
 
@@ -338,9 +472,11 @@ class _Sidebar extends StatelessWidget {
     required this.current,
     required this.convs,
     required this.cid,
+    required this.isPro,
     required this.onNew,
     required this.onOpen,
     required this.onSpace,
+    required this.onPlans,
     required this.onHome,
   });
   final List<Map<String, dynamic>> spaces;
@@ -351,6 +487,8 @@ class _Sidebar extends StatelessWidget {
   final void Function(String id) onOpen;
   final void Function(Map<String, dynamic> ws) onSpace;
   final VoidCallback onHome;
+  final bool isPro;
+  final VoidCallback onPlans;
 
   @override
   Widget build(BuildContext context) {
@@ -404,6 +542,28 @@ class _Sidebar extends StatelessWidget {
                   item(conv['title'] as String, on: conv['id'] == cid, onTap: () => onOpen(conv['id'] as String)),
               ]),
             ),
+            const Divider(height: TagseedSpace.s4),
+            if (isPro)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 2),
+                  decoration: BoxDecoration(color: c.accent, borderRadius: BorderRadius.circular(TagseedRadius.pill)),
+                  child: Text('Pro', style: TextStyle(color: c.onAccent, fontWeight: TagseedFont.bold)),
+                ),
+              )
+            else
+              OutlinedButton(
+                onPressed: onPlans,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: c.navInk,
+                  side: BorderSide(color: c.navHover),
+                  minimumSize: const Size(0, TagseedControl.min),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TagseedRadius.md)),
+                  textStyle: const TextStyle(fontSize: TagseedSize.md, fontWeight: TagseedFont.regular),
+                ),
+                child: const Text('جرّب Pro: أقوى نموذج وصور أكتر'),
+              ),
           ]),
         ),
       ),
