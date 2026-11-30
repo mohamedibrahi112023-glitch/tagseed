@@ -6,6 +6,7 @@ import '../theme/theme_mode.dart';
 import '../widgets/brand.dart';
 import 'chat_screen.dart';
 import 'plans_screen.dart';
+import '../editor/editor_screen.dart';
 
 /// الشاشة الرئيسية: مساحات العمل (من غير عداد، الاستخدام العادل على الخادم بس)
 class WorkspacesScreen extends StatefulWidget {
@@ -81,6 +82,12 @@ class _WorkspacesScreenState extends State<WorkspacesScreen> {
                     style: TextButton.styleFrom(foregroundColor: c.navInk),
                     child: const Text('جرّب Pro'),
                   ),
+          IconButton(
+            tooltip: 'استوديو الصور',
+            color: c.navInk,
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorScreen(theme: widget.theme))),
+            icon: const Icon(Icons.photo_filter_outlined),
+          ),
           ThemeToggle(controller: widget.theme, color: c.navInk),
           TextButton(
             onPressed: widget.api.signOut,

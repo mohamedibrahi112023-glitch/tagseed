@@ -67,9 +67,11 @@ class UserBubble extends StatelessWidget {
 
 /// رد المساعد: خطوات الأدوات، الصور، النص (markdown)، وأزرار النسخ
 class Reply extends StatelessWidget {
-  const Reply({super.key, required this.msg, required this.api});
+  const Reply({super.key, required this.msg, required this.api, this.onEditImage});
   final Msg msg;
   final Api api;
+  /// فتح الصورة في الاستوديو (بالبايتات واسم الملف)
+  final void Function(Uint8List bytes, String name)? onEditImage;
 
   @override
   Widget build(BuildContext context) {
@@ -82,7 +84,7 @@ class Reply extends StatelessWidget {
         if (msg.steps.isNotEmpty) Steps(steps: msg.steps),
         for (final a in msg.attachments)
           if ((a['mime'] as String? ?? '').startsWith('image/')) ...[
-            _ReplyImage(api: api, id: a['id'] as String),
+            _ReplyImage(api: api, id: a['id'] as String, name: a['name'] as String? ?? 'صورة', onEdit: onEditImage),
             const SizedBox(height: TagseedSpace.s2),
           ],
         if (shown.isNotEmpty) msg.streaming ? _StreamingProse(text: shown) : Prose(text: shown),
@@ -308,9 +310,11 @@ class _TypingState extends State<Typing> with SingleTickerProviderStateMixin {
 }
 
 class _ReplyImage extends StatelessWidget {
-  const _ReplyImage({required this.api, required this.id});
+  const _ReplyImage({required this.api, required this.id, required this.name, this.onEdit});
   final Api api;
   final String id;
+  final String name;
+  final void Function(Uint8List bytes, String name)? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -326,7 +330,24 @@ class _ReplyImage extends StatelessWidget {
             child: FutureBuilder(
               future: api.attachment(id),
               builder: (_, snap) => snap.hasData
-                  ? Image.memory(snap.data!, fit: BoxFit.cover)
+                  ? Stack(fit: StackFit.expand, children: [
+                      Image.memory(snap.data!, fit: BoxFit.cover),
+                      if (onEdit != null)
+                        PositionedDirectional(
+                          bottom: TagseedSpace.s2,
+                          start: TagseedSpace.s2,
+                          child: FilledButton.icon(
+                            onPressed: () => onEdit!(snap.data!, name),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 36),
+                              padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3),
+                              textStyle: const TextStyle(fontSize: TagseedSize.sm, fontWeight: TagseedFont.semibold),
+                            ),
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                            label: const Text('تعديل في الاستوديو'),
+                          ),
+                        ),
+                    ])
                   : ColoredBox(color: c.surface,
                       child: snap.hasError ? Center(child: Icon(Icons.broken_image_outlined, color: c.inkSubtle)) : null),
             ),

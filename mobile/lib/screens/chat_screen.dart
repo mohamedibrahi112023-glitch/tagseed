@@ -10,6 +10,7 @@ import '../widgets/brand.dart';
 import '../widgets/intent.dart';
 import '../widgets/reply.dart';
 import 'plans_screen.dart';
+import '../editor/editor_screen.dart';
 
 // بدايات جاهزة لكل مساحة (نفس الويب: frontend/src/App.jsx)
 const _suggest = {
@@ -262,7 +263,14 @@ class _ChatScreenState extends State<ChatScreen> {
       separatorBuilder: (_, _) => const SizedBox(height: TagseedSpace.s4),
       itemBuilder: (_, i) => _Arrive(
         key: ObjectKey(items[i]),
-        child: items[i].isUser ? UserBubble(msg: items[i]) : Reply(msg: items[i], api: widget.api),
+        child: items[i].isUser
+            ? UserBubble(msg: items[i])
+            : Reply(
+                msg: items[i],
+                api: widget.api,
+                onEditImage: (bytes, name) => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => EditorScreen(theme: widget.theme, initialImage: bytes, initialName: name))),
+              ),
       ),
     );
   }

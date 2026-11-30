@@ -729,9 +729,42 @@ async def gemini_search(query: str) -> tuple[dict, list[dict]] | None:
     return None
 
 
+WIKI_UA = "TagseedBot/1.0 (https://tagseed-deploy.vercel.app)"  # ويكيبيديا بتطلب اسم واضح للعميل
+
+
+async def wiki_search(query: str) -> tuple[dict, list[dict]] | None:
+    """آخر حل من غير أي مفتاح: ويكيبيديا (عربي لو السؤال عربي). كويسة للمعلومات العامة، مش للأخبار."""
+    lang = "ar" if re.search(r"[\u0600-\u06FF]", query) else "en"
+    api = f"https://{lang}.wikipedia.org/w/api.php"
+    try:
+        async with httpx.AsyncClient(timeout=15, headers={"User-Agent": WIKI_UA}) as client:
+            r = await client.get(api, params={"action": "query", "list": "search", "srsearch": query, "srlimit": 3,
+                                              "format": "json", "utf8": 1})
+            hits = (r.json().get("query") or {}).get("search") or [] if r.status_code == 200 else []
+            if not hits:
+                return None
+            r = await client.get(api, params={"action": "query", "prop": "extracts", "exintro": 1, "explaintext": 1,
+                                              "exchars": 1200, "pageids": "|".join(str(h["pageid"]) for h in hits),
+                                              "format": "json", "utf8": 1})
+            pages = (r.json().get("query") or {}).get("pages") or {} if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError) as e:
+        print(f"[wiki error] {type(e).__name__}")
+        return None
+    results, sources = [], []
+    for h in hits:
+        page = pages.get(str(h["pageid"])) or {}
+        title = page.get("title") or h["title"]
+        url = f"https://{lang}.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}"
+        results.append({"title": title, "url": url, "content": (page.get("extract") or "")[:1200]})
+        sources.append({"title": f"ويكيبيديا: {title}" if lang == "ar" else f"Wikipedia: {title}", "url": url})
+    return {"results": results, "sources": sources,
+            "note": "These are encyclopedia articles, not live web results. They may not cover very recent news; "
+                    "say so if the user asked about something recent."}, sources
+
+
 async def web_search(query: str) -> tuple[dict, list[dict]]:
-    """أداة البحث: Tavily لو فيه مفتاح، وبعدين Google من خلال Gemini. يرجّع (نتيجة للنموذج، المصادر)."""
-    for engine in (tavily_search, gemini_search):
+    """أداة البحث: Tavily لو فيه مفتاح، وبعدين Google من خلال Gemini، وآخر حل ويكيبيديا. يرجّع (نتيجة للنموذج، المصادر)."""
+    for engine in (tavily_search, gemini_search, wiki_search):
         found = await engine(query)
         if found:
             return found
@@ -1103,28 +1136,40 @@ async def gemini_image(models: list[str], parts: list[dict]) -> str | None:
     return None
 
 
+def _as_data_url(r: httpx.Response, where: str) -> str | None:
+    mime = r.headers.get("content-type", "").split(";")[0]
+    if r.status_code != 200 or not mime.startswith("image/") or len(r.content) < 1024:
+        print(f"[pollinations error] {where} {r.status_code} {mime} {r.text[:200] if not mime.startswith('image/') else ''}")
+        return None
+    return f"data:{mime};base64,{base64.b64encode(r.content).decode()}"
+
+
 async def pollinations_image(prompt: str) -> str | None:
-    """توليد مجاني من Pollinations (من غير مفتاح). مع POLLINATIONS_TOKEN (مجاني من موقعهم) العلامة المائية بتختفي."""
-    url = f"https://image.pollinations.ai/prompt/{quote(prompt[:1000])}"
-    params = {"width": 1024, "height": 1024, "seed": uuid.uuid4().int % 1_000_000, "nologo": "true", "model": "flux",
-              "enhance": "true"}  # Pollinations بيوسّع الوصف بتفاصيل أكتر
-    headers = {"Authorization": f"Bearer {POLLINATIONS_TOKEN}"} if POLLINATIONS_TOKEN else {}
+    """صور Pollinations. مع POLLINATIONS_TOKEN (مفتاح sk_ من enter.pollinations.ai) بنستخدم الـ API الجديد
+    gen.pollinations.ai من غير حد الـ IP. من غيره (أو لو المفتاح فشل) بنرجع للـ API القديم المجاني."""
+    seed = uuid.uuid4().int % 1_000_000
     try:
         async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
-            r = await client.get(url, params=params, headers=headers)
-            # من غير مفتاح: صورة كل 45 ثانية للسيرفر كله. لو الانتظار قصير نستنى ونعيد مرة واحدة
+            if POLLINATIONS_TOKEN:
+                r = await client.get(f"https://gen.pollinations.ai/image/{quote(prompt[:1000])}",
+                                     params={"model": "flux", "width": 1024, "height": 1024, "seed": seed},
+                                     headers={"Authorization": f"Bearer {POLLINATIONS_TOKEN}"})
+                url = _as_data_url(r, "gen")
+                if url:
+                    return url
+            # الـ API القديم من غير مفتاح: صورة كل 45 ثانية لكل IP، وعلى Vercel الـ IP مشترك مع مواقع تانية.
+            # لو الانتظار أقل من 40 ثانية (الدالة عندها 60) نستنى ونعيد مرة
+            url = f"https://image.pollinations.ai/prompt/{quote(prompt[:1000])}"
+            params = {"width": 1024, "height": 1024, "seed": seed, "nologo": "true", "model": "flux", "enhance": "true"}
+            r = await client.get(url, params=params)
             wait = re.search(r"[Rr]etry after (\d+)\s*s", r.text) if r.status_code in (402, 429) else None
-            if wait and int(wait.group(1)) <= 20:
+            if wait and int(wait.group(1)) <= 40:
                 await asyncio.sleep(int(wait.group(1)) + 1)
-                r = await client.get(url, params=params, headers=headers)
+                r = await client.get(url, params=params)
     except httpx.HTTPError as e:
         print(f"[pollinations error] {type(e).__name__}")
         return None
-    mime = r.headers.get("content-type", "").split(";")[0]
-    if r.status_code != 200 or not mime.startswith("image/") or len(r.content) < 1024:
-        print(f"[pollinations error] {r.status_code} {mime} {r.text[:200] if not mime.startswith('image/') else ''}")
-        return None
-    return f"data:{mime};base64,{base64.b64encode(r.content).decode()}"
+    return _as_data_url(r, "classic")
 
 
 @app.post("/api/images")
