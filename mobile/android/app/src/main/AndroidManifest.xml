@@ -2,7 +2,7 @@
     <!-- التطبيق بيكلم الخادم، ونسخة الـ release محتاجة الإذن ده صريح -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="Tagseed"
+        android:label="@string/app_name"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

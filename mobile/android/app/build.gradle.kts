@@ -36,10 +36,32 @@ android {
         abortOnError = false
     }
 
+    // نسختين: production (التطبيق العادي) و staging (تطبيق منفصل بيتثبت جنبه للتجربة).
+    // flutter build apk --release --flavor staging --dart-define=API_URL=...
+    buildFeatures {
+        resValues = true // اسم التطبيق بيتحدد لكل نسخة بـ resValue
+    }
+    flavorDimensions += "env"
+    productFlavors {
+        create("production") {
+            dimension = "env"
+            resValue("string", "app_name", "Tagseed")
+        }
+        create("staging") {
+            dimension = "env"
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+            resValue("string", "app_name", "Tagseed Staging")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // R8: بيصغّر الكود ويشيل اللي مش مستخدم ويعمل obfuscation، وبيشيل الموارد اللي مش مستخدمة
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // لسه بمفتاح التجربة: ينفع يتثبت على أي موبايل، بس Google Play محتاج مفتاح توقيع خاص
             signingConfig = signingConfigs.getByName("debug")
         }
     }
