@@ -2,12 +2,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
 import '../theme/theme.dart';
+import '../theme/theme_mode.dart';
 import '../widgets/brand.dart';
 
 /// دخول وتسجيل حساب جديد في شاشة واحدة
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, required this.api});
+  const AuthScreen({super.key, required this.api, required this.theme});
   final Api api;
+  final ThemeController theme;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -56,6 +58,11 @@ class _AuthScreenState extends State<AuthScreen> {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Scaffold(
+      floatingActionButtonLocation: FloatingActionButtonLocation.startTop,
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.only(top: TagseedSpace.s2),
+        child: ThemeToggle(controller: widget.theme, color: c.ink),
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(

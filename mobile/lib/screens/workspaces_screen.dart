@@ -2,13 +2,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
 import '../theme/theme.dart';
+import '../theme/theme_mode.dart';
 import '../widgets/brand.dart';
 import 'chat_screen.dart';
+import 'plans_screen.dart';
+import '../editor/editor_screen.dart';
 
-/// الشاشة الرئيسية: الحد المتبقي ومساحات العمل
+/// الشاشة الرئيسية: مساحات العمل (من غير عداد، الاستخدام العادل على الخادم بس)
 class WorkspacesScreen extends StatefulWidget {
-  const WorkspacesScreen({super.key, required this.api});
+  const WorkspacesScreen({super.key, required this.api, required this.theme});
   final Api api;
+  final ThemeController theme;
 
   @override
   State<WorkspacesScreen> createState() => _WorkspacesScreenState();
@@ -41,21 +45,50 @@ class _WorkspacesScreenState extends State<WorkspacesScreen> {
 
   void _open(Map<String, dynamic> ws) async {
     await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ChatScreen(api: widget.api, workspace: ws['id'] as String, title: ws['title'] as String, spaces: _spaces),
+      builder: (_) => ChatScreen(
+          api: widget.api, theme: widget.theme, me: _me ?? const {},
+          workspace: ws['id'] as String, title: ws['title'] as String, spaces: _spaces),
     ));
-    _load(); // الحد المتبقي اتغيّر
+    _load();
+  }
+
+  void _openPlans() async {
+    final me = _me;
+    if (me == null) return;
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlansScreen(api: widget.api, theme: widget.theme, me: me)));
+    _load(); // ممكن يكون طلب Pro
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final me = _me;
-    final left = me?['requests_left'];
+    final isPro = me?['plan'] == 'pro';
     final name = (me?['display_name'] as String?)?.trim() ?? '';
     return Scaffold(
       appBar: AppBar(
         title: Brand(size: 32, fontSize: TagseedSize.lg, color: c.navInk, center: false),
         actions: [
+          if (me != null)
+            isPro
+                ? Container(
+                    margin: const EdgeInsetsDirectional.only(end: TagseedSpace.s1),
+                    padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 2),
+                    decoration: BoxDecoration(color: c.accent, borderRadius: BorderRadius.circular(TagseedRadius.pill)),
+                    child: Text('Pro', style: TextStyle(color: c.onAccent, fontWeight: TagseedFont.bold)),
+                  )
+                : TextButton(
+                    onPressed: _openPlans,
+                    style: TextButton.styleFrom(foregroundColor: c.navInk),
+                    child: const Text('جرّب Pro'),
+                  ),
+          IconButton(
+            tooltip: 'استوديو الصور',
+            color: c.navInk,
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => EditorScreen(theme: widget.theme))),
+            icon: const Icon(Icons.photo_filter_outlined),
+          ),
+          ThemeToggle(controller: widget.theme, color: c.navInk),
           TextButton(
             onPressed: widget.api.signOut,
             style: TextButton.styleFrom(foregroundColor: c.navInk),
@@ -77,23 +110,6 @@ class _WorkspacesScreenState extends State<WorkspacesScreen> {
             else if (me == null)
               const Padding(padding: EdgeInsets.all(TagseedSpace.s8), child: Center(child: CircularProgressIndicator()))
             else ...[
-              if (left != null)
-                Container(
-                  padding: const EdgeInsets.all(TagseedSpace.s4),
-                  decoration: BoxDecoration(
-                    color: c.surface,
-                    border: Border.all(color: c.border, width: 2),
-                    borderRadius: BorderRadius.circular(TagseedRadius.lg),
-                  ),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('طلباتك المتبقية النهارده: $left من ${me['daily_limit']}',
-                        style: const TextStyle(fontWeight: TagseedFont.bold)),
-                    const SizedBox(height: TagseedSpace.s1),
-                    Text('الحد بيتجدد كل يوم، وبيتحسب عند كل طلب في أي مساحة.',
-                        style: TextStyle(color: c.inkMuted, fontSize: TagseedSize.md)),
-                  ]),
-                ),
-              const SizedBox(height: TagseedSpace.s4),
               for (final ws in _spaces) ...[
                 _SpaceCard(ws: ws, onTap: () => _open(ws)),
                 const SizedBox(height: TagseedSpace.s3),

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, setToken } from "./api.js";
 import { COUNTRIES, ROLES } from "./profile.js";
+import { ThemeToggle, useTheme } from "./theme.jsx";
 
 const SIDE_KEY = "tagseed_side_open";
 const readSide = () => { try { return localStorage.getItem(SIDE_KEY) !== "0"; } catch { return true; } };
@@ -9,19 +10,7 @@ const joined = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString("ar-EG", { y
 // رسالة نجاح أو خطأ تحت كل قسم
 const Note = ({ msg }) => msg && <p className={msg.ok ? "note ok" : "note err"} role={msg.ok ? "status" : "alert"}>{msg.text}</p>;
 
-function Usage({ label, left, total }) {
-  if (left === null) return <div className="usage"><span>{label}</span><strong>بدون حد</strong></div>;
-  const used = total - left;
-  return (
-    <div className="usage">
-      <span>{label}</span>
-      <strong>{left} متبقية من {total}</strong>
-      <div className="bar" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={total} aria-valuenow={used}>
-        <div style={{ width: `${(used / total) * 100}%` }} />
-      </div>
-    </div>
-  );
-}
+const THEMES = { system: "زي الجهاز", light: "فاتح", dark: "داكن" };
 
 export default function Account({ me, categories, refreshMe, onLogout }) {
   const [name, setName] = useState(me.display_name);
@@ -35,6 +24,7 @@ export default function Account({ me, categories, refreshMe, onLogout }) {
   const [dataMsg, setDataMsg] = useState(null);
   const [delPw, setDelPw] = useState("");
   const [busy, setBusy] = useState("");
+  const theme = useTheme();
 
   const run = async (key, fn, setMsg) => {
     setBusy(key); setMsg(null);
@@ -88,7 +78,7 @@ export default function Account({ me, categories, refreshMe, onLogout }) {
     <div className="page">
       <header className="page-top">
         <div className="brand"><img src="/logo.png" alt="" /><span>Tagseed</span></div>
-        <div className="top-right"><a className="btn ghost" href="#/">رجوع لمساحات العمل</a></div>
+        <div className="top-right"><ThemeToggle className="on-page" /><a className="btn ghost" href="#/">رجوع لمساحات العمل</a></div>
       </header>
       <main className="page-main account">
         <div className="acc-head">
@@ -99,14 +89,16 @@ export default function Account({ me, categories, refreshMe, onLogout }) {
           </div>
         </div>
 
-        <section className="acc-card" aria-labelledby="h-usage">
-          <h2 id="h-usage">استخدام اليوم</h2>
-          <div className="usage-row">
-            <Usage label="طلبات المحادثة" left={me.requests_left} total={me.daily_limit} />
-            <Usage label="الصور" left={me.images_left} total={me.daily_images} />
-            <div className="usage"><span>المحادثات المحفوظة</span><strong>{me.conversations}</strong></div>
+        <section className="acc-card plan-card" aria-labelledby="h-plan">
+          <div>
+            <h2 id="h-plan">خطتك: {me.plan === "pro" ? "Pro" : "مجاني"}</h2>
+            <p className="hint">
+              {me.plan === "pro" ? "معاك أقوى نموذج في كل رد وصور أكتر كل يوم."
+                : me.pro_interest ? "طلبت Pro، وهنبلّغك أول ما الاشتراك يتاح."
+                : `كل حاجة متاحة مجانًا. عندك ${me.conversations} محادثة محفوظة.`}
+            </p>
           </div>
-          <p className="hint">الحد اليومي بيتجدد كل يوم.</p>
+          {me.plan !== "pro" && <a className="btn ghost" href="#/plans">{me.pro_interest ? "تفاصيل Pro" : "شوف Pro"}</a>}
         </section>
 
         <form className="acc-card" onSubmit={saveProfile} aria-labelledby="h-profile">
@@ -135,6 +127,11 @@ export default function Account({ me, categories, refreshMe, onLogout }) {
             <select value={homeWs} onChange={(e) => setHomeWs(e.target.value)}>
               <option value="">صفحة كل المساحات</option>
               {Object.entries(categories).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </select>
+          </label>
+          <label>المظهر
+            <select value={theme.pref} onChange={(e) => theme.set(e.target.value)}>
+              {Object.entries(THEMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </label>
           <label className="check">

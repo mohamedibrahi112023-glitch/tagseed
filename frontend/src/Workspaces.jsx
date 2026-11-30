@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, setToken } from "./api.js";
+import { api } from "./api.js";
+import { ThemeToggle } from "./theme.jsx";
 
 export default function Workspaces({ me, onLogout }) {
   const [list, setList] = useState([]);
@@ -8,13 +9,16 @@ export default function Workspaces({ me, onLogout }) {
     api("/workspaces").then(setList).catch(() => {});
     api("/health").then((h) => setLive(h.configured)).catch(() => {});
   }, []);
-  const left = me.requests_left;
 
   return (
     <div className="page">
       <header className="page-top">
         <div className="brand"><img src="/logo.png" alt="" /><span>Tagseed</span></div>
         <div className="top-right">
+          {me.plan === "pro"
+            ? <span className="pro-badge">Pro</span>
+            : <a className="upgrade-link" href="#/plans">جرّب Pro</a>}
+          <ThemeToggle className="on-page" />
           <a className="acc-link" href="#/account" aria-label="حسابي والإعدادات">
             <span className="avatar sm" aria-hidden="true">{(me.display_name || me.email).trim().charAt(0).toUpperCase()}</span>
             <span>{me.display_name || me.email}</span>
@@ -28,12 +32,6 @@ export default function Workspaces({ me, onLogout }) {
           <div className="banner warn" role="alert">
             <div><strong>الخدمة غير مهيّأة بعد</strong>
               <p>ضيف مفتاح API واسم النموذج في ملف backend/.env ثم أعد تشغيل السيرفر. طلباتك مش بتتخصم من الحد اليومي لحد ما الخدمة تشتغل.</p></div>
-          </div>
-        )}
-        {left !== null && (
-          <div className="banner">
-            <div><strong>الموقع مجاني. طلباتك المتبقية اليوم: {left} من {me.daily_limit}</strong>
-              <p>الحد اليومي بيتجدد كل يوم، وبيتحسب عند كل طلب في أي مساحة عمل.</p></div>
           </div>
         )}
         <div className="ws-grid">

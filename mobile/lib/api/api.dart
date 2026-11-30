@@ -90,6 +90,13 @@ class Api {
 
   Future<Map<String, dynamic>> me() async => Map<String, dynamic>.from(await _send('GET', '/me'));
 
+  /// الخطط (مجاني و Pro) من الخادم، نفس اللي في صفحة الويب
+  Future<List<Map<String, dynamic>>> plans() async =>
+      List<Map<String, dynamic>>.from((await _send('GET', '/plans'))['plans']);
+
+  /// الدفع لسه مش متربط: بيسجّل إن المستخدم عايز Pro. بيرجّع "waitlist" أو "pro"
+  Future<String> requestPro() async => (await _send('POST', '/me/upgrade'))['status'] as String;
+
   Future<List<Map<String, dynamic>>> workspaces() async =>
       List<Map<String, dynamic>>.from(await _send('GET', '/workspaces'));
 
