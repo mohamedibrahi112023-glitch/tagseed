@@ -1,4 +1,4 @@
-import asyncio, base64, os, re, sqlite3, time, uuid
+import asyncio, base64, json, os, re, sqlite3, time, uuid
 from contextlib import contextmanager
 from urllib.parse import quote
 import bcrypt, httpx, jwt
@@ -8,6 +8,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -22,6 +23,7 @@ MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1500"))
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 LLM_KEY = os.getenv("LLM_API_KEY", "") or OPENROUTER_KEY
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
+TAVILY_KEY = os.getenv("TAVILY_API_KEY", "")  # اختياري: بحث الويب للإيجنت (tavily.com)
 GEMINI_IMAGE_MODELS = os.getenv("GEMINI_IMAGE_MODELS", "")  # أسماء مفصولة بفاصلة، تُجرَّب بالترتيب
 DAILY_IMAGES = int(os.getenv("DAILY_IMAGES", "5"))  # 0 = بدون حد
 # مزوّدين توليد الصور بالترتيب: gemini (محتاج تفعيل الدفع) ثم pollinations (مجاني من غير مفتاح)
@@ -594,14 +596,215 @@ def health():
             "limits": {"files": MAX_FILES, "file_mb": MAX_FILE_MB, "total_mb": MAX_TOTAL_MB, "record_sec": record_sec}}
 
 
-@app.post("/api/chat")
-async def chat(body: ChatIn, u=Depends(current_user)):
+# ---------- الإيجنت: أدوات (بحث وصور) وبث الرد ----------
+AGENT_TOOLS = [{"functionDeclarations": [
+    {"name": "web_search",
+     "description": "Search the web (Google) for current information. Returns a short summary of what was found and the source links.",
+     "parameters": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "The search query, in the language most likely to find good results."}},
+         "required": ["query"]}},
+    {"name": "generate_image",
+     "description": "Create an image and attach it to your reply in the chat.",
+     "parameters": {"type": "object", "properties": {
+         "prompt": {"type": "string", "description": "A detailed English prompt for the complete image: subject, style, colors, "
+                                                     "materials, setting, lighting, camera angle."}},
+         "required": ["prompt"]}},
+]}]
+MAX_TOOL_ROUNDS = 4  # بعدها النموذج لازم يرد من غير أدوات
+MAX_SEARCHES = 3     # بحث في الرد الواحد
+SEARCH_SYSTEM = ("Search the web and report the facts that answer the query: names, dates, numbers, and anything still "
+                 "unconfirmed. Be concise (under 200 words). Write in the language of the query.")
+
+
+def dated(system: str) -> str:
+    """النموذج ما يعرفش النهارده كام، فبنقوله (مهم للبحث والأخبار)."""
+    return f"{system}Today's date is {time.strftime('%Y-%m-%d')}. "
+
+
+async def gemini_stream(model: str, body: dict):
+    """بث Gemini (streamGenerateContent بصيغة SSE). بيطلّع كل جزء JSON أول ما يوصل."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15)) as client:
+        async with client.stream(
+                "POST", f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent",
+                params={"alt": "sse"}, headers={"x-goog-api-key": GEMINI_KEY, "content-type": "application/json"},
+                json=body) as r:
+            if r.status_code != 200:
+                err = (await r.aread()).decode(errors="replace")
+                print(f"[gemini stream error] {model} -> {r.status_code}: {err[:500]}")
+                if r.status_code in (429, 503):
+                    raise HTTPException(503, BUSY_MSG)
+                raise HTTPException(502, "مزوّد النموذج رجّع خطأ. راجع المفتاح واسم النموذج في ملف .env")
+            async for line in r.aiter_lines():
+                if line.startswith("data:"):
+                    try:
+                        yield json.loads(line[5:].strip())
+                    except ValueError:
+                        continue
+
+
+async def tavily_search(query: str) -> tuple[dict, list[dict]] | None:
+    """بحث Tavily (مصمم للإيجنتس، وفيه خطة مجانية). None لو مفيش مفتاح أو فشل."""
+    if not TAVILY_KEY:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post("https://api.tavily.com/search", headers={"Authorization": f"Bearer {TAVILY_KEY}"},
+                                  json={"query": query, "max_results": 5, "include_answer": True, "search_depth": "basic"})
+    except httpx.HTTPError as e:
+        print(f"[tavily error] {type(e).__name__}")
+        return None
+    if r.status_code != 200:
+        print(f"[tavily error] {r.status_code}: {r.text[:300]}")
+        return None
+    data = r.json()
+    results = data.get("results") or []
+    sources = [{"title": x.get("title") or x.get("url"), "url": x["url"]} for x in results if x.get("url")][:6]
+    return {"summary": data.get("answer") or "",
+            "results": [{"title": x.get("title"), "url": x.get("url"), "content": (x.get("content") or "")[:600]} for x in results],
+            "sources": sources}, sources
+
+
+async def gemini_search(query: str) -> tuple[dict, list[dict]] | None:
+    """بحث Google من خلال Gemini (grounding). محتاج تفعيل الدفع على مفتاح Gemini، وإلا بيرجع 429."""
+    body = {"systemInstruction": {"parts": [{"text": SEARCH_SYSTEM}]},
+            "contents": [{"role": "user", "parts": [{"text": query}]}],
+            "tools": [{"google_search": {}}], "generationConfig": {"maxOutputTokens": 800}}
+    for model in dict.fromkeys([MODELS["fast"], MODELS["balanced"]]):
+        if provider_for(model) != "gemini":
+            continue
+        data = await gemini_generate(model, body, timeout=60)
+        cand = ((data or {}).get("candidates") or [{}])[0]
+        summary = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []).strip()
+        if not summary:
+            continue
+        sources, seen = [], set()
+        for ch in (cand.get("groundingMetadata") or {}).get("groundingChunks") or []:
+            w = ch.get("web") or {}
+            if w.get("uri") and w["uri"] not in seen:
+                seen.add(w["uri"])
+                sources.append({"title": w.get("title") or w["uri"], "url": w["uri"]})
+        sources = sources[:6]
+        return {"summary": summary, "sources": sources}, sources
+    return None
+
+
+async def web_search(query: str) -> tuple[dict, list[dict]]:
+    """أداة البحث: Tavily لو فيه مفتاح، وبعدين Google من خلال Gemini. يرجّع (نتيجة للنموذج، المصادر)."""
+    for engine in (tavily_search, gemini_search):
+        found = await engine(query)
+        if found:
+            return found
+    return {"error": "Web search is unavailable right now. Tell the user you couldn't search, answer from what you know, "
+                     "and say the information may be outdated."}, []
+
+
+async def image_tool(ctx: dict, prompt: str) -> dict:
+    """أداة الصور: بتخصم من حد الصور، وتحفظ الصورة في ctx علشان تتلزق في الرد."""
+    try:
+        consumed = take_quota(ctx["uid"], "img")
+    except HTTPException:
+        return {"ok": False, "error": "The user's daily image limit is used up. Tell them briefly they can make more images tomorrow."}
+    image = await make_image(prompt)
+    if not image:
+        if consumed:
+            refund_quota(ctx["uid"], "img")
+        return {"ok": False, "error": "The image service is busy. Tell the user briefly to send the same request again in a minute."}
+    ctx["images"].append((image, prompt))
+    return {"ok": True, "result": "The image was created and is attached to your reply. Just say briefly what you made."}
+
+
+async def model_stream(ctx: dict, body: dict):
+    """بث من النموذج المختار، ولو عليه ضغط قبل أول كلمة نكمّل بالنموذج السريع."""
+    try:
+        async for chunk in gemini_stream(ctx["model"], body):
+            ctx["started"] = True
+            yield chunk
+    except HTTPException as e:
+        fast = MODELS["fast"]
+        if ctx["started"] or e.detail != BUSY_MSG or ctx["tier"] == "fast" or provider_for(fast) != "gemini":
+            raise
+        print(f"[fallback] {ctx['model']} busy -> {fast}")
+        ctx.update(tier="fast", model=fast)
+        async for chunk in gemini_stream(fast, body):
+            ctx["started"] = True
+            yield chunk
+
+
+async def run_agent(ctx: dict):
+    """حلقة الإيجنت على Gemini: النموذج بيكتب أو بيطلب أداة، بننفّذها ونرجّعله النتيجة، لحد ما يخلص.
+    بيطلّع أحداث: delta (جزء من النص) و step (خطوة أداة)."""
+    hist = ctx["hist"]
+    while hist and hist[0]["role"] != "user":
+        hist = hist[1:]
+    contents = [{"role": "user" if m["role"] == "user" else "model", "parts": gemini_parts(m)} for m in hist]
+    searches = 0
+    for rnd in range(MAX_TOOL_ROUNDS + 1):
+        body = {"systemInstruction": {"parts": [{"text": dated(ctx["ws"]["system_tools"])}]}, "contents": contents,
+                "tools": AGENT_TOOLS, "generationConfig": {"maxOutputTokens": MAX_TOKENS}}
+        if rnd == MAX_TOOL_ROUNDS:
+            body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+        parts, calls, first = [], [], True
+        async for chunk in model_stream(ctx, body):
+            for p in ((chunk.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []:
+                parts.append(p)  # بنرجّع الأجزاء زي ما هي (فيها thoughtSignature اللي Gemini محتاجه)
+                if p.get("functionCall"):
+                    calls.append(p["functionCall"])
+                elif p.get("text") and not p.get("thought"):
+                    text = p["text"]
+                    if first and ctx["reply"] and not ctx["reply"].endswith("\n"):
+                        text = "\n\n" + text  # كلام قبل الأداة وكلام بعدها
+                    first = False
+                    ctx["reply"] += text
+                    yield {"type": "delta", "text": text}
+        if not calls:
+            return
+        contents.append({"role": "model", "parts": parts})
+        responses = []
+        for call in calls:
+            name, args, sid = call.get("name"), call.get("args") or {}, uuid.uuid4().hex[:8]
+            if name == "web_search" and searches < MAX_SEARCHES:
+                searches += 1
+                query = str(args.get("query", "")).strip()[:300]
+                yield {"type": "step", "id": sid, "tool": name, "status": "running", "label": query}
+                result, sources = await web_search(query)
+                yield {"type": "step", "id": sid, "tool": name, "status": "error" if "error" in result else "done",
+                       "label": query, "sources": sources}
+            elif name == "generate_image" and not ctx["image_tried"]:
+                ctx["image_tried"] = True
+                yield {"type": "step", "id": sid, "tool": name, "status": "running"}
+                result = await image_tool(ctx, str(args.get("prompt", "")).strip()[:1500])
+                yield {"type": "step", "id": sid, "tool": name, "status": "done" if result.get("ok") else "error"}
+            else:
+                result = {"error": "This tool can't be used again in this reply. Answer with what you have."}
+            response = {"name": name, "response": result}
+            if call.get("id"):
+                response["id"] = call["id"]
+            responses.append({"functionResponse": response})
+        contents.append({"role": "user", "parts": responses})
+
+
+async def run_plain(ctx: dict):
+    """باقي المزوّدين: رد واحد من غير أدوات (الصور بعلامة [[IMAGE]])."""
+    ws = ctx["ws"]
+    try:
+        reply = await call_llm(ctx["provider"], ctx["model"], dated(ws["system"]), ctx["hist"])
+    except HTTPException as e:
+        fast = MODELS["fast"]
+        if e.detail != BUSY_MSG or ctx["tier"] == "fast" or not provider_for(fast):
+            raise
+        print(f"[fallback] {ctx['model']} busy -> {fast}")
+        ctx.update(tier="fast", model=fast, provider=provider_for(fast))
+        reply = await call_llm(ctx["provider"], fast, dated(ws["system"]), ctx["hist"])
+    ctx["reply"] = reply
+    yield {"type": "delta", "text": strip_image_tags(reply)}
+
+
+async def prepare_chat(body: "ChatIn", u) -> dict:
+    """التحقق، خصم الحد، حفظ رسالة المستخدم، وتجهيز السياق. أي خطأ هنا بيرجع JSON عادي."""
     ws = WORKSPACES.get(body.workspace)
     if not ws:
         raise HTTPException(400, "مساحة عمل غير معروفة")
-    uid = u["id"]
-    cid = body.conversation_id
-    text = body.message.strip()
+    uid, cid, text = u["id"], body.conversation_id, body.message.strip()
     atts = decode_attachments(body.attachments)
     if not text and not atts:
         raise HTTPException(400, "اكتب رسالة أو ارفق ملف")
@@ -616,24 +819,25 @@ async def chat(body: ChatIn, u=Depends(current_user)):
         if cid and not c.execute("SELECT 1 FROM conversations WHERE id=? AND user_id=? AND workspace=?",
                                  (cid, uid, body.workspace)).fetchone():
             raise HTTPException(404, "المحادثة غير موجودة")
-    consumed = take_quota(uid)
-    new_conv, msg_id, saved = False, None, []
+    ctx = dict(ws=ws, uid=uid, cid=cid, text=text, atts=atts, tier=tier, model=model, provider=provider,
+               consumed=take_quota(uid), new_conv=False, msg_id=None, saved=[], hist=[], reply="",
+               images=[], image_tried=False, started=False, done=False)
     title = text[:40] or (atts[0]["name"][:40] if atts else "")
     if atts and not text and all(a["kind"] == "audio" for a in atts):
         title = "رسالة صوتية"
     try:
         with db() as c:
             if not cid:
-                cid, new_conv = uuid.uuid4().hex, True
+                ctx["cid"], ctx["new_conv"] = uuid.uuid4().hex, True
                 c.execute("INSERT INTO conversations(id,user_id,workspace,title,created) VALUES(?,?,?,?,?)",
-                          (cid, uid, body.workspace, title, time.time()))
-            msg_id = c.execute("INSERT INTO messages(conversation_id,role,content,created) VALUES(?,?,?,?) RETURNING id",
-                               (cid, "user", text, time.time())).fetchone()[0]
+                          (ctx["cid"], uid, body.workspace, title, time.time()))
+            ctx["msg_id"] = c.execute("INSERT INTO messages(conversation_id,role,content,created) VALUES(?,?,?,?) RETURNING id",
+                                      (ctx["cid"], "user", text, time.time())).fetchone()[0]
             for a in atts:
                 aid = uuid.uuid4().hex
-                c.execute(ATT_INSERT, (aid, msg_id, a["name"], a["mime"], len(a["data"]), a["data"], time.time()))
-                saved.append({"id": aid, "name": a["name"], "mime": a["mime"], "size": len(a["data"])})
-            rows = c.execute("SELECT id,role,content FROM messages WHERE conversation_id=? ORDER BY id", (cid,)).fetchall()[-20:]
+                c.execute(ATT_INSERT, (aid, ctx["msg_id"], a["name"], a["mime"], len(a["data"]), a["data"], time.time()))
+                ctx["saved"].append({"id": aid, "name": a["name"], "mime": a["mime"], "size": len(a["data"])})
+            rows = c.execute("SELECT id,role,content FROM messages WHERE conversation_id=? ORDER BY id", (ctx["cid"],)).fetchall()[-20:]
             hist = [dict(role=r["role"], content=r["content"], id=r["id"]) for r in rows]
             # المرفقات بتتبعت مع آخر 10 رسائل بس علشان حجم الطلب
             recent = [m["id"] for m in hist[-10:]]
@@ -641,60 +845,129 @@ async def chat(body: ChatIn, u=Depends(current_user)):
                 m = next(x for x in hist if x["id"] == a["message_id"])
                 if m["role"] == "user":  # الصور اللي ولّدناها بتفضل في النص كوصف (علامة IMAGE) مش كملف
                     m.setdefault("atts", []).append({"name": a["name"], "mime": a["mime"], "kind": att_kind(a["mime"], a["name"]), "data": a["data"]})
-        try:
-            reply = await call_llm(provider, model, ws["system"], hist)
-        except HTTPException as e:
-            # النموذج الأقوى عليه ضغط أو خلص حده اليومي: نكمّل بالنموذج السريع بدل ما نوقف المستخدم
-            fast = MODELS["fast"]
-            if e.detail != BUSY_MSG or tier == "fast" or not provider_for(fast):
-                raise
-            print(f"[fallback] {model} busy -> {fast}")
-            tier, model, provider = "fast", fast, provider_for(fast)
-            reply = await call_llm(provider, model, ws["system"], hist)
+            ctx["hist"] = hist
     except Exception:
-        if consumed:
-            refund_quota(uid)
-        with db() as c:  # نشيل رسالة المستخدم اللي فشل ردها عشان ما تتكررش في السياق
-            if msg_id:
-                c.execute("DELETE FROM attachments WHERE message_id=?", (msg_id,))
-                c.execute("DELETE FROM messages WHERE id=?", (msg_id,))
-            if new_conv:
-                c.execute("DELETE FROM conversations WHERE id=?", (cid,))
+        rollback_chat(ctx)
         raise
-    # النموذج طلب صورة؟ نولّدها ونرفقها بالرد
-    shown, image, note = strip_image_tags(reply), None, ""
-    tag = IMAGE_TAG_RE.search(reply)
-    img_prompt = tag.group(1).strip() if tag else None
-    if not tag and not atts and IMAGE_ASK_RE.search(text):  # المستخدم طلب صورة صراحةً والنموذج نسي العلامة
-        img_prompt = await enhance_prompt(text, edit=False)
-        reply = f"{reply}\n[[IMAGE: {img_prompt}]]"
-    if img_prompt:
-        shown = shown or "اتفضل الصورة."
-        try:
-            img_consumed = take_quota(uid, "img")
-        except HTTPException:
-            note = "خلصت صور النهارده، ترجع بكرة."
-        else:
-            image = await make_image(img_prompt)
-            if not image:
-                if img_consumed:
-                    refund_quota(uid, "img")
-                note = "خدمة الصور عليها ضغط دلوقتي، ابعت نفس الطلب تاني بعد دقيقة."
+    return ctx
+
+
+def rollback_chat(ctx: dict):
+    """الرد فشل أو اتلغى: نرجّع الحد ونشيل رسالة المستخدم عشان ما تتكررش في السياق."""
+    if ctx["done"]:
+        return
+    ctx["done"] = True
+    if ctx["consumed"]:
+        refund_quota(ctx["uid"])
+    with db() as c:
+        if ctx["msg_id"]:
+            c.execute("DELETE FROM attachments WHERE message_id=?", (ctx["msg_id"],))
+            c.execute("DELETE FROM messages WHERE id=?", (ctx["msg_id"],))
+        if ctx["new_conv"]:
+            c.execute("DELETE FROM conversations WHERE id=?", (ctx["cid"],))
+
+
+async def finish_chat(ctx: dict):
+    """صور العلامة (لو المزوّد من غير أدوات أو النموذج نسي)، وحفظ الرد. آخر حدث: done فيه الرد كامل."""
+    reply, uid, note = ctx["reply"], ctx["uid"], ""
+    if not reply.strip() and not ctx["images"]:
+        raise HTTPException(502, "النموذج رجّع رد فاضي، جرّب تاني")
+    if not ctx["images"] and not ctx["image_tried"]:
+        tag = IMAGE_TAG_RE.search(reply)
+        img_prompt = tag.group(1).strip() if tag else None
+        if not tag and not ctx["atts"] and IMAGE_ASK_RE.search(ctx["text"]):  # المستخدم طلب صورة صراحةً والنموذج نسي
+            img_prompt = await enhance_prompt(ctx["text"], edit=False)
+            reply = f"{reply}\n[[IMAGE: {img_prompt}]]"
+        if img_prompt:
+            sid = uuid.uuid4().hex[:8]
+            yield {"type": "step", "id": sid, "tool": "generate_image", "status": "running"}
+            try:
+                img_consumed = take_quota(uid, "img")
+            except HTTPException:
+                note = "خلصت صور النهارده، ترجع بكرة."
+            else:
+                image = await make_image(img_prompt)
+                if image:
+                    ctx["images"].append((image, img_prompt))
+                else:
+                    if img_consumed:
+                        refund_quota(uid, "img")
+                    note = "خدمة الصور عليها ضغط دلوقتي، ابعت نفس الطلب تاني بعد دقيقة."
+            yield {"type": "step", "id": sid, "tool": "generate_image", "status": "done" if ctx["images"] else "error"}
+    else:
+        # الصور اللي اتعملت بالأداة بتتحفظ كعلامة في الرد، علشان النموذج يقدر يعدّل عليها في الرسايل الجاية
+        reply = strip_image_tags(reply) + "".join(f"\n[[IMAGE: {p}]]" for _, p in ctx["images"])
+    shown = strip_image_tags(reply) or ("اتفضل الصورة." if ctx["images"] else "")
+    if note:
+        shown = f"{shown}\n\n{note}"
     reply_atts = []
     with db() as c:
         rid = c.execute("INSERT INTO messages(conversation_id,role,content,model,created) VALUES(?,?,?,?,?) RETURNING id",
-                        (cid, "assistant", reply, model, time.time())).fetchone()[0]
-        if image:
-            mime, raw = image
+                        (ctx["cid"], "assistant", reply, ctx["model"], time.time())).fetchone()[0]
+        for (mime, raw), _ in ctx["images"]:
             aid = uuid.uuid4().hex
             name = f"tagseed-{time.strftime('%Y%m%d-%H%M%S')}.{'png' if mime == 'image/png' else 'jpg'}"
             c.execute(ATT_INSERT, (aid, rid, name, mime, len(raw), raw, time.time()))
             reply_atts.append({"id": aid, "name": name, "mime": mime, "size": len(raw)})
         fresh = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-    if note:
-        shown = f"{shown}\n\n{note}"
-    return {"conversation_id": cid, "reply": shown, "tier": tier, "model": model, "requests_left": left(fresh),
-            "attachments": saved, "reply_attachments": reply_atts, "images_left": left(fresh, "img")}
+    ctx["done"] = True
+    yield {"type": "done", "data": {
+        "conversation_id": ctx["cid"], "reply": shown, "tier": ctx["tier"], "model": ctx["model"],
+        "requests_left": left(fresh), "attachments": ctx["saved"], "reply_attachments": reply_atts,
+        "images_left": left(fresh, "img")}}
+
+
+async def chat_events(ctx: dict):
+    runner = run_agent(ctx) if ctx["provider"] == "gemini" else run_plain(ctx)
+    async for ev in runner:
+        yield ev
+    async for ev in finish_chat(ctx):
+        yield ev
+
+
+@app.post("/api/chat")
+async def chat(body: ChatIn, u=Depends(current_user)):
+    """نفس الإيجنت من غير بث، للعملاء اللي مش بيدعموا SSE."""
+    ctx = await prepare_chat(body, u)
+    try:
+        async for ev in chat_events(ctx):
+            if ev["type"] == "done":
+                return ev["data"]
+    except BaseException:
+        rollback_chat(ctx)
+        raise
+    rollback_chat(ctx)
+    raise HTTPException(502, "النموذج رجّع رد فاضي، جرّب تاني")
+
+
+def sse(event: dict) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(body: ChatIn, u=Depends(current_user)):
+    """بث الرد (Server-Sent Events). الأحداث: start، delta، step، done، error.
+    أخطاء التحقق والحد اليومي بترجع JSON عادي قبل ما البث يبدأ."""
+    ctx = await prepare_chat(body, u)
+
+    async def events():
+        yield sse({"type": "start", "conversation_id": ctx["cid"], "tier": ctx["tier"]})
+        try:
+            async for ev in chat_events(ctx):
+                yield sse(ev)
+        except HTTPException as e:
+            rollback_chat(ctx)
+            yield sse({"type": "error", "detail": e.detail})
+        except Exception as e:  # noqa: BLE001
+            print(f"[stream error] {type(e).__name__}: {e}")
+            rollback_chat(ctx)
+            yield sse({"type": "error", "detail": "حصلت مشكلة، جرّب تاني"})
+        finally:
+            if not ctx["done"]:  # المستخدم وقف الرد أو قفل الصفحة
+                rollback_chat(ctx)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # ---------- تحويل الرد لصوت ----------

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api.js";
+import { api, streamChat } from "./api.js";
+import { Prose, Steps, useCopy, visibleText } from "./Message.jsx";
 import {
   ACCEPT, LIMITS, attachmentUrl, canSpeak, fmtSize, kindOf, loadLimits, prepareFile,
   recordingToAttachment, speak, startRecording, stopSpeaking,
@@ -16,6 +17,46 @@ const saveFlag = (k, v) => { try { localStorage.setItem(k, v ? "1" : "0"); } cat
 const initialSideOpen = () => (isNarrow() ? false : readFlag(SIDE_KEY, true));
 const ICON = { pdf: "PDF", text: "TXT", audio: "♪", image: "IMG" };
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const upsert = (list, s) => (list.some((x) => x.id === s.id) ? list.map((x) => (x.id === s.id ? { ...x, ...s } : x)) : [...list, s]);
+
+// بدايات جاهزة لكل مساحة: بتتكتب في الخانة، والمستخدم يكمّلها أو يبعتها
+const SUGGEST = {
+  general: ["لخّصلي أهم أخبار الذكاء الاصطناعي الأسبوع ده", "اكتبلي رسالة اعتذار مهذبة لعميل اتأخر طلبه", "ارسملي صورة لمكتب هادي فيه نباتات وإضاءة الصبح"],
+  fashion: ["صمملي عباية سهرة كحلي بتطريز دهبي", "إزاي أنسّق جاكيت جينز مع لبس رسمي؟", "اقترحلي ألوان لمجموعة صيفية بطابع مصري"],
+  decor: ["صمملي ريسبشن صغير مودرن بألوان دافية", "إزاي أوزّع الأثاث في أوضة نوم ٣ في ٤؟", "ألوان حيطان تنفع مع أرضية خشب غامق"],
+  "image-studio": ["شارع في القاهرة القديمة وقت المغرب، صورة واقعية", "زجاجة عطر على رخام أبيض بإضاءة استوديو", "قطة لابسة نضارة شمس على البحر"],
+  "image-analysis": ["ارفع صورة منتج وأنا أكتبلك وصف ليه للبيع", "ارفع صورة إيصال وأنا أطلعلك البنود والإجمالي", "ارفع صورة أوضة وأنا أقولك إزاي تتحسّن"],
+  code: ["راجع الكود ده وقولي فيه مشاكل إيه:", "اشرحلي الفرق بين REST وGraphQL بمثال", "صمملي قاعدة بيانات لمتجر أونلاين"],
+  research: ["إيه آخر الأرقام عن التجارة الإلكترونية في مصر؟", "اكتبلي مخطط دراسة جدوى لكافيه صغير", "قارنلي بين Flutter وReact Native في ٢٠٢٦"],
+};
+
+function Reply({ m, i, speaking, onSay, onEdit }) {
+  const [copied, copy] = useCopy();
+  const shown = visibleText(m.content);
+  return (
+    <div className="msg assistant" aria-busy={m.streaming || undefined}>
+      <Steps steps={m.steps} />
+      {m.attachments?.length > 0 && (
+        <div className="atts">{m.attachments.map((a) => <Attachment key={a.id || a.key} a={a} onEdit={onEdit} />)}</div>
+      )}
+      {shown ? <Prose text={shown} /> : m.streaming && !m.steps?.some((s) => s.status === "running") && (
+        <div className="typing" role="status" aria-label="بيكتب"><span /><span /><span /></div>
+      )}
+      {!m.streaming && (
+        <div className="msg-tools">
+          {m.stopped && <span className="tag">اتوقف الرد، ومش هيتحفظ في المحادثة</span>}
+          {shown && <button type="button" className="mini-btn" onClick={() => copy(shown)}>{copied ? "اتنسخ" : "نسخ"}</button>}
+          {shown && canSpeak() && (
+            <button type="button" className="mini-btn" onClick={() => onSay(i, shown)} aria-pressed={speaking?.i === i}>
+              {speaking?.i !== i ? "استمع" : speaking.state === "loading" ? "جاري تجهيز الصوت…" : "إيقاف"}
+            </button>
+          )}
+          {m.tier && <span className="tag">نموذج {TIER_LABEL[m.tier]}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // مرفق واحد داخل الرسالة: صورة مصغّرة، مشغّل صوت، أو بطاقة ملف
 function Attachment({ a, onEdit }) {
@@ -64,13 +105,20 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
   const [speaking, setSpeaking] = useState(null); // { i, state: "loading" | "playing" }
   const endRef = useRef(null);
   const fileRef = useRef(null);
+  const inputRef = useRef(null);
+  const abortRef = useRef(null);
   const msgsRef = useRef(msgs);
   useEffect(() => { msgsRef.current = msgs; }, [msgs]);
 
   const loadConvs = () => api(`/conversations?workspace=${ws}`).then(setConvs).catch(() => {});
   useEffect(() => { setCid(null); setMsgs([]); loadConvs(); }, [ws]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs, busy]);
-  useEffect(() => { loadLimits(); return () => { stopSpeaking(); }; }, []);
+  useEffect(() => { loadLimits(); return () => { stopSpeaking(); abortRef.current?.abort(); }; }, []);
+  // الخانة بتكبر مع الكلام لحد 200px
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 200)}px`; }
+  }, [text]);
   // راجع من المحرر بصورة متعدّلة: نرجع لنفس المحادثة والصورة تتحط كمرفق جاهز للإرسال
   useEffect(() => {
     const back = takeForChat(window.location.hash);
@@ -124,25 +172,49 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
     const atts = [...pending, ...extra];
     if ((!message && !atts.length) || busy) return;
     setText(""); setPending([]); setBusy(true); setError(""); stopSpeaking();
-    setMsgs((m) => [...m, { role: "user", content: message, attachments: atts }]);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const prevCid = cid;
+    const i = msgsRef.current.length + 1; // مكان رد المساعد
+    setMsgs((m) => [...m, { role: "user", content: message, attachments: atts },
+      { role: "assistant", content: "", steps: [], streaming: true }]);
+    const patch = (fn) => setMsgs((m) => m.map((x, k) => (k === i ? fn(x) : x)));
+    let final = null;
     try {
-      const d = await api("/chat", { method: "POST", body: JSON.stringify({
+      await streamChat({
         message, conversation_id: cid, workspace: ws,
         attachments: atts.map(({ name, mime, data }) => ({ name, mime, data })),
-      }) });
-      setCid(d.conversation_id);
-      const i = msgsRef.current.length;
-      setMsgs((m) => [...m, { role: "assistant", content: d.reply, tier: d.tier, attachments: d.reply_attachments }]);
+      }, {
+        signal: ctrl.signal,
+        onEvent: (e) => {
+          if (e.type === "start") setCid(e.conversation_id);
+          else if (e.type === "delta") patch((x) => ({ ...x, content: x.content + e.text }));
+          else if (e.type === "step") patch((x) => ({ ...x, steps: upsert(x.steps, e) }));
+          else if (e.type === "done") final = e.data;
+          else if (e.type === "error") throw new Error(e.detail);
+        },
+      });
+      if (!final) throw new Error("الاتصال اتقطع قبل ما الرد يكمل، جرّب تاني");
+      setCid(final.conversation_id);
+      patch((x) => ({ ...x, content: final.reply, tier: final.tier, attachments: final.reply_attachments, streaming: false }));
       // اتكلمت بصوت؟ الرد يتقري بصوت تلقائيًا، حتى لو قراءة الردود مقفولة
-      if (voiceReplies || extra.some((a) => a.kind === "audio")) play(i, d.reply);
+      if (voiceReplies || extra.some((a) => a.kind === "audio")) play(i, final.reply);
       loadConvs(); refreshMe();
     } catch (e) {
-      // نرجّع الرسالة والمرفقات علشان المستخدم يقدر يعيد الإرسال
-      setMsgs((m) => m.slice(0, -1)); setText(message); setPending(atts.filter((a) => !extra.includes(a)));
-      if (e.message !== "daily_limit") setError(e.message);
+      setCid(prevCid); // الخادم مش بيحفظ رد اتوقف أو فشل
+      if (e.name === "AbortError") {
+        patch((x) => ({ ...x, streaming: false, stopped: true, steps: x.steps.filter((s) => s.status !== "running") }));
+      } else {
+        // نرجّع الرسالة والمرفقات علشان المستخدم يقدر يعيد الإرسال
+        setMsgs((m) => m.slice(0, -2)); setText(message); setPending(atts.filter((a) => !extra.includes(a)));
+        if (e.message !== "daily_limit" && e.message !== "unauthorized") setError(e.message);
+      }
     }
+    abortRef.current = null;
     setBusy(false);
   };
+  const stop = () => abortRef.current?.abort();
+  const suggest = (s) => { setText(s); inputRef.current?.focus(); };
 
   const beginRecording = async () => {
     setError(""); stopSpeaking();
@@ -214,28 +286,27 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
         </header>
         <div className="feed">
           {msgs.length === 0 && (
-            <div className="empty"><img src="/logo.png" alt="" /><h1>اسأل أي حاجة</h1>
-              <p>اكتب، أو ارفق صورة أو ملف، أو اضغط على الميكروفون واتكلم.</p></div>
-          )}
-          {msgs.map((m, i) => (
-            <div key={i} className={`msg ${m.role}`}>
-              {m.attachments?.length > 0 && (
-                <div className="atts">{m.attachments.map((a) => <Attachment key={a.id || a.key} a={a} onEdit={editInStudio} />)}</div>
-              )}
-              {m.content && <div className="bubble">{m.content}</div>}
-              {m.role === "assistant" && (
-                <div className="msg-tools">
-                  {m.tier && <span className="tag">نموذج {TIER_LABEL[m.tier]}</span>}
-                  {canSpeak() && (
-                    <button type="button" className="mini-btn" onClick={() => say(i, m.content)} aria-pressed={speaking?.i === i}>
-                      {speaking?.i !== i ? "استمع" : speaking.state === "loading" ? "جاري تجهيز الصوت…" : "إيقاف"}
-                    </button>
-                  )}
+            <div className="empty">
+              <img src="/logo.png" alt="" />
+              <h1>{title}</h1>
+              <p>اكتب، أو ارفق صورة أو ملف، أو اضغط على الميكروفون واتكلم.</p>
+              {SUGGEST[ws] && (
+                <div className="suggest" aria-label="اقتراحات للبداية">
+                  {SUGGEST[ws].map((s) => <button key={s} type="button" onClick={() => suggest(s)}>{s}</button>)}
                 </div>
               )}
             </div>
-          ))}
-          {busy && <div className="msg assistant"><div className="bubble dots">...</div></div>}
+          )}
+          {msgs.map((m, i) => (m.role === "assistant"
+            ? <Reply key={i} m={m} i={i} speaking={speaking} onSay={say} onEdit={editInStudio} />
+            : (
+              <div key={i} className="msg user">
+                {m.attachments?.length > 0 && (
+                  <div className="atts">{m.attachments.map((a) => <Attachment key={a.id || a.key} a={a} onEdit={editInStudio} />)}</div>
+                )}
+                {m.content && <div className="bubble">{m.content}</div>}
+              </div>
+            )))}
           {error && <div className="err" role="alert">{error}</div>}
           <div ref={endRef} />
         </div>
@@ -268,16 +339,22 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
               </button>
               <input ref={fileRef} type="file" multiple hidden accept={ACCEPT}
                 onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-              <textarea rows={1} value={text} placeholder="اكتب رسالتك..." aria-label="رسالتك"
+              <textarea ref={inputRef} rows={1} value={text} placeholder="اكتب رسالتك..." aria-label="رسالتك"
                 onChange={(e) => setText(e.target.value)} onPaste={onPaste}
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-              {!text.trim() && !pending.length ? (
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+              {busy ? (
+                <button type="button" className="icon-btn stop" onClick={stop} aria-label="إيقاف الرد" title="إيقاف الرد">
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
+                </button>
+              ) : !text.trim() && !pending.length ? (
                 <button type="button" className="icon-btn mic" onClick={beginRecording} disabled={busy}
                   aria-label="تسجيل رسالة صوتية" title="تسجيل رسالة صوتية">
                   <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="M5 11a7 7 0 0014 0M12 18v3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
                 </button>
               ) : (
-                <button type="button" onClick={() => send()} disabled={busy}>إرسال</button>
+                <button type="button" className="icon-btn send" onClick={() => send()} aria-label="إرسال" title="إرسال">
+                  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M19 12H5m6-7l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
               )}
             </div>
           )}

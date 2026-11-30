@@ -7,6 +7,7 @@ import Limit from "./Limit.jsx";
 import Studio from "./Studio.jsx";
 import Workspaces from "./Workspaces.jsx";
 import { api, getToken, setToken } from "./api.js";
+import "./tokens.css";
 import "./styles.css";
 
 const TITLES = {
