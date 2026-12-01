@@ -49,6 +49,10 @@ JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
 DAILY_REQUESTS = int(os.getenv("DAILY_REQUESTS", "100"))  # 0 = بدون حد
 PRO_DAILY_REQUESTS = int(os.getenv("PRO_DAILY_REQUESTS", "1000"))
 SIGNUPS_PER_IP_DAY = int(os.getenv("SIGNUPS_PER_IP_DAY", "5"))
+# حماية الدخول من تجربة كلمات مرور كتير: محاولات فاشلة في ربع الساعة لكل حساب ولكل جهاز
+LOGIN_FAILS_PER_EMAIL = int(os.getenv("LOGIN_FAILS_PER_EMAIL", "8"))
+LOGIN_FAILS_PER_IP = int(os.getenv("LOGIN_FAILS_PER_IP", "30"))
+LOGIN_WINDOW_SEC = 15 * 60
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # على السيرفر الحقيقي (ENV=production) ممنوع نشتغل بمفتاح الجلسات الافتراضي: أي حد كان هيقدر يزوّر جلسة
 if (os.getenv("ENV") == "production" or ON_VERCEL) and JWT_SECRET == "dev-secret-change-me":
@@ -132,6 +136,9 @@ def init_db():
                 password_hash TEXT NOT NULL, trials_used INTEGER NOT NULL DEFAULT 0,
                 subscribed INTEGER NOT NULL DEFAULT 0, created DOUBLE PRECISION)""",
             "CREATE TABLE IF NOT EXISTS signups(ip TEXT, created DOUBLE PRECISION)",
+            "CREATE TABLE IF NOT EXISTS login_fails(email TEXT, ip TEXT, created DOUBLE PRECISION)",
+            "CREATE INDEX IF NOT EXISTS login_fails_email ON login_fails(email, created)",
+            "CREATE INDEX IF NOT EXISTS login_fails_ip ON login_fails(ip, created)",
             f"""CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, user_id {num} NOT NULL,
                 workspace TEXT NOT NULL, title TEXT, created DOUBLE PRECISION)""",
             f"""CREATE TABLE IF NOT EXISTS messages(id {serial} PRIMARY KEY{auto}, conversation_id TEXT NOT NULL,
@@ -159,7 +166,7 @@ init_db()
 
 
 def client_ip(request: Request) -> str:
-    """IP المستخدم الحقيقي ورا بروكسي الاستضافة (Vercel / Render)."""
+    """IP المستخدم الحقيقي ورا بروكسي الاستضافة (Vercel)."""
     forwarded = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
     return forwarded or (request.client.host if request.client else "unknown")
 
@@ -266,11 +273,31 @@ def register(body: RegisterIn, request: Request):
     return {"token": make_token(uid, 0)}
 
 
+# بنقارن بيها لو الحساب مش موجود، علشان وقت الرد يبقى واحد وما حدش يعرف الإيميلات المسجّلة من سرعة الرد
+_DUMMY_HASH = bcrypt.hashpw(b"tagseed-dummy-password", bcrypt.gensalt())
+
+
 @app.post("/api/auth/login")
-def login(body: AuthIn):
+def login(body: AuthIn, request: Request):
+    email, ip, now = body.email.strip().lower(), client_ip(request), time.time()
+    since = now - LOGIN_WINDOW_SEC
+    # العدّ في قاعدة البيانات مش في الذاكرة، علشان على Vercel كل طلب ممكن يروح لنسخة سيرفر مختلفة
     with db() as c:
-        u = c.execute("SELECT * FROM users WHERE email=?", (body.email.strip().lower(),)).fetchone()
-    if not u or not bcrypt.checkpw(pw_bytes(body.password), u["password_hash"].encode()):
+        by_email = c.execute("SELECT COUNT(*) FROM login_fails WHERE email=? AND created>?", (email, since)).fetchone()[0]
+        by_ip = c.execute("SELECT COUNT(*) FROM login_fails WHERE ip=? AND created>?", (ip, since)).fetchone()[0]
+        if by_email >= LOGIN_FAILS_PER_EMAIL or by_ip >= LOGIN_FAILS_PER_IP:
+            raise HTTPException(429, "محاولات دخول كتير غلط. استنى ربع ساعة وجرّب تاني")
+        u = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    ok = bcrypt.checkpw(pw_bytes(body.password), u["password_hash"].encode() if u else _DUMMY_HASH)
+    with db() as c:
+        if not (u and ok):
+            c.execute("INSERT INTO login_fails(email,ip,created) VALUES(?,?,?)", (email, ip, now))
+            c.execute("DELETE FROM login_fails WHERE created<?", (now - 86400,))  # تنضيف القديم
+            raise_after = True
+        else:
+            c.execute("DELETE FROM login_fails WHERE email=?", (email,))  # دخل صح: نصفّر العداد
+            raise_after = False
+    if raise_after:  # بره الـ with علشان المحاولة الفاشلة تتسجّل فعلًا (الخطأ جوّه كان هيعمل rollback)
         raise HTTPException(400, "البريد أو كلمة المرور غير صحيحة")
     return {"token": make_token(u["id"], u["token_ver"])}
 
