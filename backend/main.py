@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 
 from router import pick_tier
 from workspaces import WORKSPACES
-DB_PATH = os.getenv("DB_PATH", "tagseed_v2.db")
+# افتراضيًا في جذر المشروع مهما كان المكان اللي اتشغّل منه السيرفر (قبل كده كان بيعمل ملف جديد في كل فولدر)
+DB_PATH = os.getenv("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tagseed_v2.db")
 os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
 OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY", "")
 ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY", "")
@@ -186,6 +187,12 @@ def clean_profile(role: str | None, country: str | None):
     return (role or "").strip(), (country or "").strip()
 
 
+def pw_bytes(password: str) -> bytes:
+    """bcrypt 5 بيرفض أكتر من 72 بايت (كلمة مرور عربي 37 حرف كانت بتوقع السيرفر بخطأ 500).
+    القص لـ 72 هو نفس سلوك النسخ القديمة، فكلمات المرور المحفوظة قبل كده بتفضل شغالة."""
+    return password.encode()[:72]
+
+
 def make_token(uid: int, ver: int = 0) -> str:
     return jwt.encode({"sub": str(uid), "ver": ver, "exp": int(time.time()) + 30 * 86400}, JWT_SECRET, algorithm="HS256")
 
@@ -252,7 +259,7 @@ def register(body: RegisterIn, request: Request):
             raise HTTPException(429, "عدد كبير من التسجيلات من نفس الجهاز، جرّب لاحقًا")
         if c.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
             raise HTTPException(409, "البريد ده مسجّل بالفعل")
-        h = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+        h = bcrypt.hashpw(pw_bytes(body.password), bcrypt.gensalt()).decode()
         uid = c.execute("INSERT INTO users(email,password_hash,created,display_name,role,country,terms_at) "
                         "VALUES(?,?,?,?,?,?,?) RETURNING id", (email, h, now, name, role, country, now)).fetchone()[0]
         c.execute("INSERT INTO signups(ip,created) VALUES(?,?)", (ip, now))
@@ -263,7 +270,7 @@ def register(body: RegisterIn, request: Request):
 def login(body: AuthIn):
     with db() as c:
         u = c.execute("SELECT * FROM users WHERE email=?", (body.email.strip().lower(),)).fetchone()
-    if not u or not bcrypt.checkpw(body.password.encode(), u["password_hash"].encode()):
+    if not u or not bcrypt.checkpw(pw_bytes(body.password), u["password_hash"].encode()):
         raise HTTPException(400, "البريد أو كلمة المرور غير صحيحة")
     return {"token": make_token(u["id"], u["token_ver"])}
 
@@ -325,7 +332,7 @@ class ConfirmIn(BaseModel):
 
 
 def check_password(u, password: str):
-    if not bcrypt.checkpw(password.encode(), u["password_hash"].encode()):
+    if not bcrypt.checkpw(pw_bytes(password), u["password_hash"].encode()):
         raise HTTPException(400, "كلمة المرور الحالية غير صحيحة")
 
 
@@ -353,7 +360,7 @@ def change_password(body: PasswordIn, u=Depends(current_user)):
     check_password(u, body.current)
     if len(body.new) < 8:
         raise HTTPException(400, "كلمة المرور الجديدة لازم تكون 8 حروف على الأقل")
-    h = bcrypt.hashpw(body.new.encode(), bcrypt.gensalt()).decode()
+    h = bcrypt.hashpw(pw_bytes(body.new), bcrypt.gensalt()).decode()
     ver = u["token_ver"] + 1
     with db() as c:
         c.execute("UPDATE users SET password_hash=?, token_ver=? WHERE id=?", (h, ver, u["id"]))

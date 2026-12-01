@@ -8,7 +8,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'http_client.dart';
 
 /// عنوان الخادم. غيّره وقت البناء: flutter run --dart-define=API_URL=https://...
-const apiBase = String.fromEnvironment('API_URL', defaultValue: 'http://localhost:8000');
+/// من غيره: نسخة الـ release بتكلم الموقع المنشور (قبل كده كانت بتكلم localhost فالـ APK ما يشتغلش)،
+/// ونسخة التطوير بتكلم السيرفر المحلي.
+const _apiOverride = String.fromEnvironment('API_URL');
+const apiBase = _apiOverride != ''
+    ? _apiOverride
+    : (kReleaseMode ? 'https://tagseed-deploy.vercel.app' : 'http://localhost:8000');
 const _tokenKey = 'tagseed_token';
 
 class ApiException implements Exception {
