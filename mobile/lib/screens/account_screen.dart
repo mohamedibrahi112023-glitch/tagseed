@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 import '../theme/theme.dart';
 import '../widgets/section.dart';
+import '../widgets/diamond.dart';
 
 // لازم تطابق ROLES في backend/main.py و frontend/src/profile.js
 const roles = {
@@ -231,12 +232,12 @@ class _AccountScreenState extends State<AccountScreen> {
           // الكارت الرئيسي
           Container(
             padding: const EdgeInsets.all(TagseedSpace.s5),
-            decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(TagseedRadius.xl)),
+            decoration: ShapeDecoration(color: c.primary, shape: facet(Facet.xl)),
             child: Column(children: [
               Row(children: [
-                CircleAvatar(
-                  radius: 30,
-                  backgroundColor: c.accent,
+                DiamondTile(
+                  size: 64,
+                  color: c.accent,
                   child: Text(initial, style: TextStyle(color: c.onAccent, fontSize: TagseedSize.s2xl, fontWeight: FontWeight.w800)),
                 ),
                 const SizedBox(width: TagseedSpace.s4),
@@ -253,14 +254,10 @@ class _AccountScreenState extends State<AccountScreen> {
                         style: TextStyle(color: c.onPrimary.withValues(alpha: .75), fontSize: TagseedSize.md)),
                   ]),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: isPro ? c.accent : c.onPrimary.withValues(alpha: .15),
-                    borderRadius: BorderRadius.circular(TagseedRadius.pill),
-                  ),
-                  child: Text(isPro ? 'Pro' : 'مجاني',
-                      style: TextStyle(color: isPro ? c.onAccent : c.onPrimary, fontWeight: TagseedFont.bold, fontSize: TagseedSize.sm)),
+                FacetBadge(
+                  label: isPro ? 'Pro' : 'مجاني',
+                  color: isPro ? c.accent : c.onPrimary.withValues(alpha: .15),
+                  textColor: isPro ? c.onAccent : c.onPrimary,
                 ),
               ]),
               const SizedBox(height: TagseedSpace.s4),

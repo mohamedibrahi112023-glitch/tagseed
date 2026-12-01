@@ -488,12 +488,9 @@ class _ChatScreenState extends State<ChatScreen> {
             padding: const EdgeInsets.only(bottom: TagseedSpace.s2),
             child: Material(
               color: c.surfaceRaised,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(TagseedRadius.md),
-                side: BorderSide(color: c.borderSoft),
-              ),
+              shape: facet(Facet.md, side: BorderSide(color: c.borderSoft)),
               child: InkWell(
-                borderRadius: BorderRadius.circular(TagseedRadius.md),
+                customBorder: facet(Facet.md),
                 onTap: () => _useSuggestion(s),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 10),

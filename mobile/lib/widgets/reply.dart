@@ -69,14 +69,16 @@ class UserBubble extends StatelessWidget {
           if (msg.content.isNotEmpty)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s4, vertical: TagseedSpace.s3),
-              decoration: BoxDecoration(
+              // فقاعة بأركان مقطوعة، والركن اللي جنب الحافة حاد (ذيل الفقاعة)
+              decoration: ShapeDecoration(
                 color: c.userBubble,
-                borderRadius: const BorderRadiusDirectional.only(
-                  topStart: Radius.circular(TagseedRadius.sm),
-                  topEnd: Radius.circular(TagseedRadius.lg),
-                  bottomStart: Radius.circular(TagseedRadius.lg),
-                  bottomEnd: Radius.circular(TagseedRadius.lg),
-                ).resolve(Directionality.of(context)),
+                shape: BeveledRectangleBorder(
+                  borderRadius: const BorderRadiusDirectional.only(
+                    topEnd: Radius.circular(Facet.md),
+                    bottomStart: Radius.circular(Facet.md),
+                    bottomEnd: Radius.circular(Facet.md),
+                  ).resolve(Directionality.of(context)),
+                ),
               ),
               child: SelectableText(msg.content,
                   style: TextStyle(color: c.onUserBubble, height: TagseedLeading.body, fontSize: TagseedSize.base)),

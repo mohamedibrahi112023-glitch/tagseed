@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'shapes.dart';
 import 'tokens.dart';
 
+export 'shapes.dart';
 export 'tokens.dart';
 
 /// سلم الخطوط: كله Cairo (مضمّن في التطبيق) ومقاساته من التوكنز، فكل الشاشات بنفس الشكل.
@@ -50,10 +52,11 @@ ThemeData buildTheme(Brightness brightness) {
   // fontFamily على مستوى الثيم: أي نص (أزرار، قوايم، حوارات) بياخد Cairo حتى لو ستايله من غير خط
   final base = ThemeData(brightness: brightness, useMaterial3: true, fontFamily: TagseedFont.family);
   final text = _textTheme(c);
-  final radius = BorderRadius.circular(TagseedRadius.md + 2);
+  // حواف الخانات أحد شوية علشان تمشي مع الأركان المقطوعة
+  final radius = BorderRadius.circular(Facet.sm);
   OutlineInputBorder field(Color color) =>
       OutlineInputBorder(borderRadius: radius, borderSide: BorderSide(color: color, width: 2));
-  final buttonShape = RoundedRectangleBorder(borderRadius: radius);
+  final buttonShape = facet(Facet.md);
   final buttonText = text.labelLarge;
 
   return base.copyWith(
@@ -103,6 +106,7 @@ ThemeData buildTheme(Brightness brightness) {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
+        shape: WidgetStatePropertyAll(facet(Facet.md)),
         textStyle: WidgetStatePropertyAll(text.labelMedium),
         side: WidgetStatePropertyAll(BorderSide(color: c.border, width: 1.5)),
         backgroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.primary : c.surfaceRaised),
@@ -113,7 +117,7 @@ ThemeData buildTheme(Brightness brightness) {
     dialogTheme: DialogThemeData(
       backgroundColor: c.surfaceRaised,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TagseedRadius.xl)),
+      shape: facet(Facet.xl),
       titleTextStyle: text.titleMedium,
       contentTextStyle: text.bodyMedium?.copyWith(color: c.inkMuted),
     ),
@@ -122,13 +126,13 @@ ThemeData buildTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
       showDragHandle: true,
       dragHandleColor: c.borderSoft,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(TagseedRadius.xl))),
+      shape: const BeveledRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(Facet.xl))),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: c.surfaceRaised,
       surfaceTintColor: Colors.transparent,
       textStyle: text.bodyMedium,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TagseedRadius.md)),
+      shape: facet(Facet.md),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
@@ -167,13 +171,15 @@ ThemeData buildTheme(Brightness brightness) {
       backgroundColor: c.navBg,
       contentTextStyle: text.bodyMedium?.copyWith(color: c.navInk),
       behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TagseedRadius.md)),
+      shape: facet(Facet.md),
     ),
     checkboxTheme: CheckboxThemeData(
       fillColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.primary : null),
       checkColor: WidgetStatePropertyAll(c.onPrimary),
+      shape: facet(3),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(color: c.primary),
+    chipTheme: ChipThemeData(shape: facet(Facet.sm, side: BorderSide(color: c.borderSoft))),
   );
 }
 

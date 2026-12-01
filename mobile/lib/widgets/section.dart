@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/theme.dart';
+import 'diamond.dart';
 
 /// مجموعة إعدادات: عنوان صغير وكارت فيه الصفوف مفصولة بخطوط
 class Section extends StatelessWidget {
@@ -21,10 +22,7 @@ class Section extends StatelessWidget {
         Material(
           color: c.surfaceRaised,
           clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(TagseedRadius.lg),
-            side: BorderSide(color: c.borderSoft),
-          ),
+          shape: facet(Facet.lg, side: BorderSide(color: c.borderSoft)),
           child: Column(children: [
             for (var i = 0; i < children.length; i++) ...[
               if (i > 0) const Divider(indent: TagseedSpace.s4, endIndent: TagseedSpace.s4),
@@ -46,14 +44,10 @@ class RowIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Container(
-      width: 36,
-      height: 36,
-      decoration: BoxDecoration(
-        color: danger ? c.danger.withValues(alpha: .12) : c.accent.withValues(alpha: .25),
-        borderRadius: BorderRadius.circular(TagseedRadius.sm + 2),
-      ),
-      child: Icon(icon, size: 20, color: danger ? c.danger : c.ink),
+    return DiamondTile(
+      size: 40,
+      color: danger ? c.danger.withValues(alpha: .12) : c.accent.withValues(alpha: .25),
+      child: Icon(icon, size: 18, color: danger ? c.danger : c.ink),
     );
   }
 }
