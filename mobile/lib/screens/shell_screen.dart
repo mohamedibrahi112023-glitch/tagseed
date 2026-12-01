@@ -7,16 +7,27 @@ import '../editor/editor_screen.dart';
 import '../media/voice.dart';
 import '../settings.dart';
 import '../theme/theme_mode.dart';
+import '../widgets/diamond_nav.dart';
 import 'account_screen.dart';
 import 'chat_screen.dart';
 import 'plans_screen.dart';
 import 'settings_screen.dart';
 import 'workspaces_screen.dart';
+import '../theme/theme.dart';
 
 enum AppTab { home, chat, editor, account, settings }
 
 /// هيكل التطبيق بعد الدخول: شريط تحت فيه الرئيسية، المحادثة، التحرير، الحساب، والإعدادات.
-/// كل تبويب بيفضل محتفظ بحالته لما تتنقل بينهم.
+/// كل تبويب بيفضل محتفظ بحالته لما تتنقل بينهم، وتقدر تتنقل بالسحب يمين وشمال (ما عدا التحرير،
+/// لأن السحب هناك بيرسم على الصورة).
+
+const _navItems = [
+  DiamondNavItem(icon: Icons.home_outlined, selectedIcon: Icons.home_rounded, label: 'الرئيسية'),
+  DiamondNavItem(icon: Icons.chat_bubble_outline_rounded, selectedIcon: Icons.chat_bubble_rounded, label: 'المحادثة'),
+  DiamondNavItem(icon: Icons.auto_fix_high_outlined, selectedIcon: Icons.auto_fix_high_rounded, label: 'التحرير'),
+  DiamondNavItem(icon: Icons.person_outline_rounded, selectedIcon: Icons.person_rounded, label: 'الحساب'),
+  DiamondNavItem(icon: Icons.settings_outlined, selectedIcon: Icons.settings_rounded, label: 'الإعدادات'),
+];
 class ShellScreen extends StatefulWidget {
   const ShellScreen({super.key, required this.api, required this.theme, required this.prefs});
   final Api api;
@@ -34,7 +45,9 @@ class _ShellScreenState extends State<ShellScreen> {
   List<Map<String, dynamic>> _spaces = [];
   String? _error;
   String? _workspace; // مساحة تبويب المحادثة
-  final Set<AppTab> _visited = {AppTab.home}; // التبويب بيتبني أول مرة يتفتح
+  // التبويب بيتبني أول مرة يتفتح أو يبقى جنب المفتوح (علشان يبان وانت بتسحب)
+  final Set<AppTab> _visited = {AppTab.home, AppTab.chat};
+  final _pages = PageController();
 
   @override
   void initState() {
@@ -45,6 +58,7 @@ class _ShellScreenState extends State<ShellScreen> {
   @override
   void dispose() {
     _speaker.stop();
+    _pages.dispose();
     super.dispose();
   }
 
@@ -64,13 +78,28 @@ class _ShellScreenState extends State<ShellScreen> {
     }
   }
 
+  /// فتح تبويب من الشريط أو من زرار: الصفحة بتتحرك، و_onPage بيظبط الباقي
   void _go(AppTab t) {
+    if (!_pages.hasClients || t == _tab) return;
+    setState(() => _visited.add(t)); // يتبني قبل ما يظهر
+    if ((t.index - _tab.index).abs() == 1) {
+      _pages.animateToPage(t.index, duration: TagseedMotion.base, curve: Curves.easeOutCubic);
+    } else {
+      _pages.jumpToPage(t.index); // تبويب بعيد: من غير ما نعدّي على اللي في النص
+    }
+  }
+
+  /// اتغيّر التبويب (بالسحب أو بالشريط)
+  void _onPage(int i) {
+    final t = AppTab.values[i];
     if (t != AppTab.chat) _speaker.stop();
     // الأرقام والاسم ممكن يكونوا اتغيروا من المحادثة أو من الحساب
     if (t != _tab && t != AppTab.chat && t != AppTab.editor) _load();
     setState(() {
       _tab = t;
       _visited.add(t);
+      if (i > 0) _visited.add(AppTab.values[i - 1]);
+      if (i < AppTab.values.length - 1) _visited.add(AppTab.values[i + 1]);
     });
   }
 
@@ -146,25 +175,37 @@ class _ShellScreenState extends State<ShellScreen> {
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false, // كل تبويب بيتعامل مع الكيبورد بنفسه
-        body: IndexedStack(index: _tab.index, children: [for (final t in AppTab.values) _page(t)]),
+        body: PageView(
+          controller: _pages,
+          onPageChanged: _onPage,
+          // في التحرير السحب بيرسم/بيحرّك الطبقات، فالتنقل من هناك بالشريط بس
+          physics: _tab == AppTab.editor ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+          children: [for (final t in AppTab.values) _KeepAlive(child: _page(t))],
+        ),
         bottomNavigationBar: keyboard
             ? null
-            : NavigationBar(
-                selectedIndex: _tab.index,
-                onDestinationSelected: (i) => _go(AppTab.values[i]),
-                destinations: const [
-                  NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'الرئيسية'),
-                  NavigationDestination(
-                      icon: Icon(Icons.chat_bubble_outline_rounded), selectedIcon: Icon(Icons.chat_bubble_rounded), label: 'المحادثة'),
-                  NavigationDestination(
-                      icon: Icon(Icons.auto_fix_high_outlined), selectedIcon: Icon(Icons.auto_fix_high_rounded), label: 'التحرير'),
-                  NavigationDestination(
-                      icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'الحساب'),
-                  NavigationDestination(
-                      icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: 'الإعدادات'),
-                ],
-              ),
+            : DiamondNavBar(items: _navItems, selected: _tab.index, onSelect: (i) => _go(AppTab.values[i])),
       ),
     );
+  }
+}
+
+/// الصفحة بتفضل محتفظة بحالتها (المحادثة، الصورة اللي بتتعدّل) حتى لو بعدت عنها بالسحب
+class _KeepAlive extends StatefulWidget {
+  const _KeepAlive({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeepAlive> createState() => _KeepAliveState();
+}
+
+class _KeepAliveState extends State<_KeepAlive> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

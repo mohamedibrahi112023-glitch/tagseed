@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/theme.dart';
 import '../widgets/brand.dart';
 import '../widgets/intent.dart';
+import '../widgets/diamond.dart';
 
 /// الرئيسية: تحية، اختصارات سريعة، ومساحات العمل في شبكة
 class WorkspacesScreen extends StatelessWidget {
@@ -109,11 +110,7 @@ class _ProBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: TagseedSpace.s3, vertical: 2),
-      decoration: BoxDecoration(color: c.accent, borderRadius: BorderRadius.circular(TagseedRadius.pill)),
-      child: Text('Pro', style: TextStyle(color: c.onAccent, fontWeight: TagseedFont.bold)),
-    );
+    return FacetBadge(label: 'Pro', color: c.accent, textColor: c.onAccent);
   }
 }
 
@@ -129,19 +126,21 @@ class _QuickAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final fg = filled ? c.onPrimary : c.ink;
+    final shape = facet(Facet.xl, side: filled ? BorderSide.none : BorderSide(color: c.borderSoft));
     return Material(
       color: filled ? c.primary : c.surfaceRaised,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(TagseedRadius.xl),
-        side: filled ? BorderSide.none : BorderSide(color: c.borderSoft),
-      ),
+      shape: shape,
       child: InkWell(
-        borderRadius: BorderRadius.circular(TagseedRadius.xl),
+        customBorder: shape,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(TagseedSpace.s4),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(icon, color: filled ? c.accent : c.primary, size: 28),
+            DiamondTile(
+              size: 48,
+              color: filled ? c.onPrimary.withValues(alpha: .12) : null,
+              child: Icon(icon, color: filled ? c.accent : c.primary, size: 24),
+            ),
             const SizedBox(height: TagseedSpace.s3),
             Text(title, style: TextStyle(color: fg, fontWeight: TagseedFont.bold, fontSize: TagseedSize.base)),
             Text(subtitle,
@@ -163,24 +162,17 @@ class _SpaceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final shape = facet(Facet.lg, side: BorderSide(color: c.borderSoft));
     return Material(
       color: c.surfaceRaised,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(TagseedRadius.lg),
-        side: BorderSide(color: c.borderSoft),
-      ),
+      shape: shape,
       child: InkWell(
-        borderRadius: BorderRadius.circular(TagseedRadius.lg),
+        customBorder: shape,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(TagseedSpace.s4),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(color: c.accent.withValues(alpha: .28), borderRadius: BorderRadius.circular(TagseedRadius.md)),
-              child: Icon(workspaceIcon(ws['id'] as String), color: c.primary, size: 22),
-            ),
+            DiamondTile(size: 46, child: Icon(workspaceIcon(ws['id'] as String), color: c.primary, size: 20)),
             const SizedBox(height: TagseedSpace.s3),
             Text(ws['title'] as String,
                 maxLines: 2,
@@ -210,7 +202,7 @@ class _ErrorCard extends StatelessWidget {
     final c = context.colors;
     return Container(
       padding: const EdgeInsets.all(TagseedSpace.s4),
-      decoration: BoxDecoration(color: c.surfaceRaised, borderRadius: BorderRadius.circular(TagseedRadius.lg)),
+      decoration: ShapeDecoration(color: c.surfaceRaised, shape: facet(Facet.lg)),
       child: Column(children: [
         Icon(Icons.wifi_off_rounded, color: c.danger, size: 32),
         const SizedBox(height: TagseedSpace.s2),

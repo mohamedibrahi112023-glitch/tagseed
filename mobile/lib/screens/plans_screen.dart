@@ -111,10 +111,9 @@ class _PlanCard extends StatelessWidget {
     final price = plan['price'] as String? ?? '';
     return Container(
       padding: const EdgeInsets.all(TagseedSpace.s6),
-      decoration: BoxDecoration(
+      decoration: ShapeDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(TagseedRadius.xl),
-        border: Border.all(color: featured ? c.accent : Colors.transparent, width: 2),
+        shape: facet(Facet.xl, side: featured ? BorderSide(color: c.accent, width: 2) : BorderSide.none),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(plan['name'] as String, style: const TextStyle(fontSize: TagseedSize.xl, fontWeight: TagseedFont.bold)),

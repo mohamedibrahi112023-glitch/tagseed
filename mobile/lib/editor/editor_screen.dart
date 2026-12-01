@@ -450,6 +450,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           style: IconButton.styleFrom(
             backgroundColor: _tool == t ? c.primary : null,
             foregroundColor: _tool == t ? c.onPrimary : c.ink,
+            shape: _tool == t ? const DiamondBorder() : null, // الأداة المختارة جوه معيّن
+            minimumSize: const Size.square(52),
           ),
           icon: Icon(icon),
         );
@@ -816,9 +818,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           message: label,
           child: Material(
             color: c.surfaceRaised,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TagseedRadius.md), side: BorderSide(color: c.borderSoft)),
+            shape: facet(Facet.md, side: BorderSide(color: c.borderSoft)),
             child: InkWell(
-              borderRadius: BorderRadius.circular(TagseedRadius.md),
+              customBorder: facet(Facet.md),
               onTap: onTap,
               child: Padding(padding: const EdgeInsets.all(8), child: Center(child: child)),
             ),
