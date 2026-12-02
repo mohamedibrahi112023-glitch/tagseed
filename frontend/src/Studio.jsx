@@ -504,10 +504,15 @@ export default function Studio() {
   };
   const backToChat = async () => {
     setSending(true);
-    // JPEG علشان الحجم يفضل صغير (الاستضافة بترفض الطلبات الكبيرة)
-    const blob = await (await fetch(render("jpeg", 0.9))).blob();
-    const att = await prepareFile(new File([blob], `tagseed-edit-${Date.now()}.jpg`, { type: "image/jpeg" }));
-    sendToChat(from.returnTo, from.cid, att);
+    try {
+      // JPEG علشان الحجم يفضل صغير (الاستضافة بترفض الطلبات الكبيرة)
+      const blob = await (await fetch(render("jpeg", 0.9))).blob();
+      const att = await prepareFile(new File([blob], `tagseed-edit-${Date.now()}.jpg`, { type: "image/jpeg" }));
+      sendToChat(from.returnTo, from.cid, att);
+    } catch (e) {
+      setNote(e.message || "تعذّر تجهيز الصورة للشات، جرّب تاني");
+      setSending(false);
+    }
   };
 
   // ---------- اختصارات الكيبورد ----------

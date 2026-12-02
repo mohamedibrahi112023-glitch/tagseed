@@ -64,6 +64,16 @@ app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
                    allow_methods=["*"], allow_headers=["*"])
 bearer = HTTPBearer(auto_error=False)
 
+# عميل HTTP واحد لكل نسخة سيرفر: إعادة استخدام الاتصالات مع Gemini بدل ما كل طلب يفتح TLS جديد
+_http: httpx.AsyncClient | None = None
+
+
+def http() -> httpx.AsyncClient:
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient(limits=httpx.Limits(max_connections=200, max_keepalive_connections=50))
+    return _http
+
 
 # ---------- قاعدة البيانات ----------
 # محليًا: ملف SQLite. على الاستضافة (Vercel): Postgres من DATABASE_URL، لأن ملفات السيرفر هناك مش بتفضل.
@@ -83,7 +93,13 @@ class Row(dict):
 if PG:
     from psycopg_pool import ConnectionPool
 
-    _pool = ConnectionPool(DATABASE_URL, min_size=0, max_size=4, open=True)
+    def _configure_conn(conn):
+        # Neon بيستخدم pgbouncer (رابط "-pooler"): الـ prepared statements بتتكسر فيه، فبنقفلها
+        conn.prepare_threshold = None
+
+    # كل نسخة سيرفر بتفتح عدد صغير من الاتصالات، والـ pooler بيجمعهم. ده بيحمي Neon من نفاد الاتصالات لما النسخ تتكاثر
+    _pool = ConnectionPool(DATABASE_URL, min_size=0, max_size=int(os.getenv("DB_POOL_MAX", "5")), open=True,
+                           configure=_configure_conn, max_idle=60)
 
     def _pg_rows(cursor):
         names = [d.name for d in cursor.description or []]
@@ -131,6 +147,14 @@ def init_db():
     serial, num, blob = ("BIGSERIAL", "BIGINT", "BYTEA") if PG else ("INTEGER", "INTEGER", "BLOB")
     auto = "" if PG else " AUTOINCREMENT"
     with db() as c:
+        existing_names: set[str] = set()
+        existing_cols: set[tuple[str, str]] = set()
+        if PG:  # قراءة واحدة للكتالوج: الجداول والإندكسات والأعمدة الموجودة
+            existing_names = {r["relname"] for r in c.execute(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname='public' AND c.relkind IN ('r','i')")}
+            existing_cols = {(r["table_name"], r["column_name"]) for r in c.execute(
+                "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema='public'")}
         for stmt in [
             f"""CREATE TABLE IF NOT EXISTS users(id {serial} PRIMARY KEY{auto}, email TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL, trials_used INTEGER NOT NULL DEFAULT 0,
@@ -147,14 +171,24 @@ def init_db():
                 mime TEXT NOT NULL, size INTEGER NOT NULL, data {blob} NOT NULL)""",
             "CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id)",
             "CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id)",
+            "CREATE INDEX IF NOT EXISTS messages_conv_id ON messages(conversation_id, id)",
             "CREATE INDEX IF NOT EXISTS conversations_user ON conversations(user_id, workspace)",
+            "CREATE INDEX IF NOT EXISTS conversations_user_created ON conversations(user_id, workspace, created)",
+            "CREATE INDEX IF NOT EXISTS login_fails_created ON login_fails(created)",
+            "CREATE INDEX IF NOT EXISTS signups_ip_created ON signups(ip, created)",
         ]:
+            # على Postgres نسأل الأول: لو الجدول/الإندكس موجود مش بنبعت أي أمر، لأن أوامر الـ DDL بتاخد أقفال على الجدول
+            # وده كان بيحصل مع كل نسخة سيرفر جديدة (cold start) ومع الطلبات المتوازية
+            m = re.search(r"CREATE (TABLE|INDEX) IF NOT EXISTS (\w+)", stmt)
+            if PG and m and m.group(2) in existing_names:
+                continue
             c.execute(stmt)
-        extra = {"users": USER_COLUMNS, "attachments": {"created": "DOUBLE PRECISION"}}
+        extra = {"users": USER_COLUMNS, "attachments": {"created": "DOUBLE PRECISION", "blob_url": "TEXT"}}
         for table, columns in extra.items():
             if PG:
                 for col, typ in columns.items():
-                    c.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {typ}")
+                    if (table, col) not in existing_cols:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
             else:
                 have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
                 for col, typ in columns.items():
@@ -326,8 +360,9 @@ PLANS = [
 
 
 @app.get("/api/plans")
-def plans():
+def plans(response: Response):
     """الخطط للويب والتطبيق. السعر فاضي لحد ما الدفع يتربط."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE
     return {"plans": PLANS, "checkout": False}
 
 
@@ -397,9 +432,10 @@ def change_password(body: PasswordIn, u=Depends(current_user)):
 @app.delete("/api/me/conversations")
 def clear_conversations(u=Depends(current_user)):
     with db() as c:
-        delete_attachments_of(c, "conversation_id IN (SELECT id FROM conversations WHERE user_id=?)", (u["id"],))
+        urls = delete_attachments_of(c, "conversation_id IN (SELECT id FROM conversations WHERE user_id=?)", (u["id"],))
         c.execute("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id=?)", (u["id"],))
         n = c.execute("DELETE FROM conversations WHERE user_id=?", (u["id"],)).rowcount
+    blob_delete(urls)
     return {"deleted": n}
 
 
@@ -407,15 +443,21 @@ def clear_conversations(u=Depends(current_user)):
 def delete_account(body: ConfirmIn, u=Depends(current_user)):
     check_password(u, body.password)
     with db() as c:
-        delete_attachments_of(c, "conversation_id IN (SELECT id FROM conversations WHERE user_id=?)", (u["id"],))
+        urls = delete_attachments_of(c, "conversation_id IN (SELECT id FROM conversations WHERE user_id=?)", (u["id"],))
         c.execute("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id=?)", (u["id"],))
         c.execute("DELETE FROM conversations WHERE user_id=?", (u["id"],))
         c.execute("DELETE FROM users WHERE id=?", (u["id"],))
+    blob_delete(urls)
     return {"ok": True}
 
 
+PUBLIC_CACHE = "public, max-age=60, s-maxage=600, stale-while-revalidate=3600"  # بيانات ثابتة: الـ CDN يخدمها بدل الدالة
+
+
 @app.get("/api/workspaces")
-def workspaces(u=Depends(current_user)):
+def workspaces(response: Response):
+    # معلومات ثابتة وغير حساسة، فمفيش داعي تتطلب تسجيل دخول ولا تتعمل من الدالة كل مرة
+    response.headers["Cache-Control"] = PUBLIC_CACHE
     return [{"id": k, "title": v["title"], "desc": v["desc"], "editor": v["editor"]} for k, v in WORKSPACES.items()]
 
 
@@ -444,6 +486,9 @@ def refund_quota(uid: int, kind: str = "chat"):
 
 # ---------- المرفقات ----------
 MAX_FILES = 5  # MAX_FILE_MB و MAX_TOTAL_MB في أول الملف (أصغر على Vercel)
+# كل رد بيعيد قراءة ملفات آخر الرسايل من قاعدة البيانات وبيبعتها للنموذج. بنحصرها في آخر كام رسالة علشان التكلفة والحجم
+CONTEXT_FILE_MSGS = int(os.getenv("CONTEXT_FILE_MSGS", "4"))
+CONV_LIST_LIMIT = int(os.getenv("CONV_LIST_LIMIT", "100"))  # أحدث المحادثات في القايمة الجانبية
 TEXT_EXT = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".py", ".java",
             ".c", ".cpp", ".h", ".cs", ".go", ".rs", ".php", ".rb", ".sql", ".yaml", ".yml", ".log", ".ini", ".sh"}
 IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/heic", "image/heif"}
@@ -470,6 +515,16 @@ def att_kind(mime: str, name: str) -> str | None:
     return None
 
 
+def norm_mime(kind: str, mime: str) -> str:
+    """الـ MIME اللي بيتخزّن ويتبعت للمتصفح لازم يطابق نوع الملف الفعلي، مش اللي بعته العميل.
+    مثال: ملف اسمه x.pdf بـ MIME = text/html كان بيترجع كصفحة HTML على نفس الدومين."""
+    if kind == "pdf":
+        return "application/pdf"
+    if kind == "text":
+        return "text/plain"
+    return mime  # image / audio: بيتفلتروا قبل كده على قايمة MIME مسموحة
+
+
 def decode_attachments(items: list[AttachmentIn]) -> list[dict]:
     if len(items) > MAX_FILES:
         raise HTTPException(400, f"أقصى عدد مرفقات في الرسالة {MAX_FILES}")
@@ -485,8 +540,7 @@ def decode_attachments(items: list[AttachmentIn]) -> list[dict]:
         if len(raw) > MAX_FILE_MB * 1024 * 1024:
             raise HTTPException(400, f"الملف «{a.name}» أكبر من {MAX_FILE_MB:g} ميجا")
         total += len(raw)
-        mime = a.mime or ("application/pdf" if kind == "pdf" else "text/plain")
-        out.append({"name": a.name, "mime": mime, "kind": kind, "data": raw})
+        out.append({"name": a.name, "mime": norm_mime(kind, a.mime), "kind": kind, "data": raw})
     if total > MAX_TOTAL_MB * 1024 * 1024:
         raise HTTPException(400, f"مجموع المرفقات أكبر من {MAX_TOTAL_MB:g} ميجا")
     return out
@@ -496,11 +550,78 @@ def as_text(att: dict) -> str:
     return f"[ملف مرفق: {att['name']}]\n{att['data'].decode('utf-8', errors='replace')[:100_000]}"
 
 
-ATT_INSERT = "INSERT INTO attachments(id,message_id,name,mime,size,data,created) VALUES(?,?,?,?,?,?,?)"
+ATT_INSERT = "INSERT INTO attachments(id,message_id,name,mime,size,data,created,blob_url) VALUES(?,?,?,?,?,?,?,?)"
 
 
-def delete_attachments_of(c, where: str, args: tuple):
+# ---------- تخزين الملفات: Vercel Blob (خاص) ----------
+# لو BLOB_READ_WRITE_TOKEN متضبط، الملف بيروح للـ Blob والـ DB بيحفظ الرابط بس (data فاضي).
+# من غيره الملفات بتفضل في Postgres زي قبل كده. الـ API والـ headers زي ما بيستخدمها @vercel/blob (الإصدار 13).
+BLOB_TOKEN = os.getenv("BLOB_READ_WRITE_TOKEN", "")
+BLOB_API = os.getenv("VERCEL_BLOB_API_URL", "https://vercel.com/api/blob").rstrip("/")
+BLOB_API_VERSION = "13"
+# الـ store ID بيتاخد من التوكن: vercel_blob_rw_<storeId>_<secret>
+BLOB_STORE_ID = BLOB_TOKEN.split("_")[3] if BLOB_TOKEN.count("_") >= 4 else ""
+
+
+def blob_headers(extra: dict | None = None) -> dict:
+    return {"authorization": f"Bearer {BLOB_TOKEN}", "x-api-version": BLOB_API_VERSION,
+            "x-vercel-blob-store-id": BLOB_STORE_ID, **(extra or {})}
+
+
+async def blob_put(raw: bytes, mime: str) -> str:
+    """يرفع ملف خاص ويرجّع رابطه. لو فشل بنرفع 502 بدل ما نكمّل من غير ملف."""
+    key = f"attachments/{uuid.uuid4().hex}"
+    try:
+        r = await http().put(f"{BLOB_API}/", params={"pathname": key}, content=raw, timeout=60,
+                             headers=blob_headers({"x-content-type": mime or "application/octet-stream",
+                                                   "x-vercel-blob-access": "private", "x-add-random-suffix": "0",
+                                                   "x-content-length": str(len(raw))}))
+    except httpx.HTTPError as e:
+        print(f"[blob put error] {type(e).__name__}")
+        raise HTTPException(502, "تعذّر حفظ الملف دلوقتي، جرّب تاني")
+    if r.status_code != 200:
+        print(f"[blob put error] {r.status_code}: {r.text[:300]}")
+        raise HTTPException(502, "تعذّر حفظ الملف دلوقتي، جرّب تاني")
+    return r.json()["url"]
+
+
+async def blob_get(url: str) -> bytes:
+    r = await http().get(url, headers={"authorization": f"Bearer {BLOB_TOKEN}"}, timeout=30)
+    if r.status_code != 200:
+        print(f"[blob get error] {r.status_code}")
+        raise HTTPException(502, "تعذّر قراءة الملف دلوقتي")
+    return r.content
+
+
+def blob_delete(urls: list[str]):
+    """بيمسح ملفات من الـ Blob. بيتنادى بعد ما الـ DB يتعمله commit. الفشل بيتسجّل بس، والـ DB هو المرجع."""
+    urls = [u for u in urls if u]
+    if not (BLOB_TOKEN and urls):
+        return
+    try:
+        r = httpx.post(f"{BLOB_API}/delete", headers=blob_headers({"content-type": "application/json"}),
+                       json={"urls": urls}, timeout=20)
+        if r.status_code != 200:
+            print(f"[blob delete error] {r.status_code}: {r.text[:300]}")
+    except httpx.HTTPError as e:
+        print(f"[blob delete error] {type(e).__name__}")
+
+
+async def store_bytes(raw: bytes, mime: str, blob_urls: list[str]) -> tuple[bytes, str | None]:
+    """يرجّع (اللي يتكتب في عمود data، رابط الـ Blob). blob_urls بيتسجّل فيه كل رفعة علشان الـ rollback يمسحها."""
+    if not BLOB_TOKEN:
+        return raw, None
+    url = await blob_put(raw, mime)
+    blob_urls.append(url)
+    return b"", url
+
+
+def delete_attachments_of(c, where: str, args: tuple) -> list[str]:
+    """بيمسح المرفقات من الـ DB ويرجّع روابط الـ Blob بتاعتها عشان تتمسح بعد الـ commit."""
+    urls = [r["blob_url"] for r in c.execute(
+        f"SELECT blob_url FROM attachments WHERE blob_url IS NOT NULL AND message_id IN (SELECT id FROM messages WHERE {where})", args)]
     c.execute(f"DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE {where})", args)
+    return urls
 
 
 # ---------- صور من الشات ----------
@@ -561,10 +682,9 @@ BUSY_MSG = "النموذج عليه ضغط دلوقتي (حد الطلبات ف�
 async def gemini_generate(model: str, body: dict, raise_busy: bool = False, timeout: float = 180):
     """استدعاء Gemini generateContent. يرجّع JSON أو None لو فشل (مع طباعة السبب في السيرفر).
     raise_busy: لو المزوّد رجّع 429 (حد الدقيقة) نبلّغ المستخدم بدل رسالة خطأ عامة."""
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": GEMINI_KEY, "content-type": "application/json"}, json=body)
+    r = await http().post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": GEMINI_KEY, "content-type": "application/json"}, json=body, timeout=timeout)
     if r.status_code != 200:
         print(f"[gemini error] {model} -> {r.status_code}: {r.text[:500]}")
         if raise_busy and r.status_code in (429, 503):
@@ -634,20 +754,19 @@ async def call_llm(provider: str, model: str, system: str, history: list[dict]) 
         parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts)
     else:
-        async with httpx.AsyncClient(timeout=120) as client:
-            if provider == "anthropic":
-                r = await client.post(
-                    "https://api.anthropic.com/v1/messages",
-                    headers={"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                    json={"model": model, "max_tokens": MAX_TOKENS, "system": system,
-                          "messages": [{"role": m["role"], "content": anthropic_content(m)} for m in history]})
-            else:
-                r = await client.post(
-                    f"{LLM_BASE_URL}/chat/completions",
-                    headers={"Authorization": f"Bearer {LLM_KEY}"},
-                    json={"model": model, "max_tokens": MAX_TOKENS,
-                          "messages": [{"role": "system", "content": system}] +
-                                      [{"role": m["role"], "content": openai_content(m)} for m in history]})
+        if provider == "anthropic":
+            r = await http().post(
+                "https://api.anthropic.com/v1/messages",
+                headers={"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                json={"model": model, "max_tokens": MAX_TOKENS, "system": system,
+                      "messages": [{"role": m["role"], "content": anthropic_content(m)} for m in history]}, timeout=120)
+        else:
+            r = await http().post(
+                f"{LLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LLM_KEY}"},
+                json={"model": model, "max_tokens": MAX_TOKENS,
+                      "messages": [{"role": "system", "content": system}] +
+                                  [{"role": m["role"], "content": openai_content(m)} for m in history]}, timeout=120)
         if r.status_code != 200:
             print(f"[provider error] {provider} {model} -> {r.status_code}: {r.text[:500]}")
             raise HTTPException(502, f"مزوّد النموذج رجّع خطأ ({r.status_code}). راجع المفتاح واسم النموذج في ملف .env")
@@ -662,7 +781,8 @@ async def call_llm(provider: str, model: str, system: str, history: list[dict]) 
 
 
 @app.get("/api/health")
-def health():
+def health(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60"
     tiers = {t: bool(provider_for(m)) for t, m in MODELS.items()}
     # 16kHz أحادي = 32 كيلوبايت في الثانية، و90% من الحد علشان يفضل مكان للنص
     record_sec = int(min(300, MAX_TOTAL_MB * 1024 * 1024 / 32000 * 0.9))
@@ -698,23 +818,22 @@ def dated(system: str) -> str:
 
 async def gemini_stream(model: str, body: dict):
     """بث Gemini (streamGenerateContent بصيغة SSE). بيطلّع كل جزء JSON أول ما يوصل."""
-    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15)) as client:
-        async with client.stream(
-                "POST", f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent",
-                params={"alt": "sse"}, headers={"x-goog-api-key": GEMINI_KEY, "content-type": "application/json"},
-                json=body) as r:
-            if r.status_code != 200:
-                err = (await r.aread()).decode(errors="replace")
-                print(f"[gemini stream error] {model} -> {r.status_code}: {err[:500]}")
-                if r.status_code in (429, 503):
-                    raise HTTPException(503, BUSY_MSG)
-                raise HTTPException(502, "مزوّد النموذج رجّع خطأ. راجع المفتاح واسم النموذج في ملف .env")
-            async for line in r.aiter_lines():
-                if line.startswith("data:"):
-                    try:
-                        yield json.loads(line[5:].strip())
-                    except ValueError:
-                        continue
+    async with http().stream(
+            "POST", f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent",
+            params={"alt": "sse"}, headers={"x-goog-api-key": GEMINI_KEY, "content-type": "application/json"},
+            json=body, timeout=httpx.Timeout(180, connect=15)) as r:
+        if r.status_code != 200:
+            err = (await r.aread()).decode(errors="replace")
+            print(f"[gemini stream error] {model} -> {r.status_code}: {err[:500]}")
+            if r.status_code in (429, 503):
+                raise HTTPException(503, BUSY_MSG)
+            raise HTTPException(502, "مزوّد النموذج رجّع خطأ. راجع المفتاح واسم النموذج في ملف .env")
+        async for line in r.aiter_lines():
+            if line.startswith("data:"):
+                try:
+                    yield json.loads(line[5:].strip())
+                except ValueError:
+                    continue
 
 
 async def tavily_search(query: str) -> tuple[dict, list[dict]] | None:
@@ -929,11 +1048,16 @@ async def prepare_chat(body: "ChatIn", u) -> dict:
             raise HTTPException(404, "المحادثة غير موجودة")
     ctx = dict(ws=ws, uid=uid, cid=cid, text=text, atts=atts, tier=tier, model=model, provider=provider,
                consumed=take_quota(uid), new_conv=False, msg_id=None, saved=[], hist=[], reply="",
-               images=[], image_tried=False, started=False, done=False)
+               images=[], image_tried=False, started=False, done=False, blob_urls=[])
     title = text[:40] or (atts[0]["name"][:40] if atts else "")
     if atts and not text and all(a["kind"] == "audio" for a in atts):
         title = "رسالة صوتية"
     try:
+        # الرفع للـ Blob قبل فتح الـ transaction، علشان الاتصال بالـ DB ما يفضلش مفتوح وقت الرفع
+        stored = []
+        for a in atts:
+            data, url = await store_bytes(a["data"], a["mime"], ctx["blob_urls"])
+            stored.append((uuid.uuid4().hex, data, url))
         with db() as c:
             if not cid:
                 ctx["cid"], ctx["new_conv"] = uuid.uuid4().hex, True
@@ -941,19 +1065,30 @@ async def prepare_chat(body: "ChatIn", u) -> dict:
                           (ctx["cid"], uid, body.workspace, title, time.time()))
             ctx["msg_id"] = c.execute("INSERT INTO messages(conversation_id,role,content,created) VALUES(?,?,?,?) RETURNING id",
                                       (ctx["cid"], "user", text, time.time())).fetchone()[0]
-            for a in atts:
-                aid = uuid.uuid4().hex
-                c.execute(ATT_INSERT, (aid, ctx["msg_id"], a["name"], a["mime"], len(a["data"]), a["data"], time.time()))
+            for a, (aid, data, url) in zip(atts, stored):
+                c.execute(ATT_INSERT, (aid, ctx["msg_id"], a["name"], a["mime"], len(a["data"]), data, time.time(), url))
                 ctx["saved"].append({"id": aid, "name": a["name"], "mime": a["mime"], "size": len(a["data"])})
             rows = c.execute("SELECT id,role,content FROM messages WHERE conversation_id=? ORDER BY id", (ctx["cid"],)).fetchall()[-20:]
             hist = [dict(role=r["role"], content=r["content"], id=r["id"]) for r in rows]
-            # المرفقات بتتبعت مع آخر 10 رسائل بس علشان حجم الطلب
-            recent = [m["id"] for m in hist[-10:]]
-            for a in c.execute(f"SELECT message_id,name,mime,data FROM attachments WHERE message_id IN ({','.join('?' * len(recent))})", recent):
-                m = next(x for x in hist if x["id"] == a["message_id"])
-                if m["role"] == "user":  # الصور اللي ولّدناها بتفضل في النص كوصف (علامة IMAGE) مش كملف
-                    m.setdefault("atts", []).append({"name": a["name"], "mime": a["mime"], "kind": att_kind(a["mime"], a["name"]), "data": a["data"]})
-            ctx["hist"] = hist
+            # المرفقات بتتبعت مع آخر رسايل بس (CONTEXT_FILE_MSGS) علشان حجم الطلب والتكلفة
+            recent = [m["id"] for m in hist[-CONTEXT_FILE_MSGS:]] if CONTEXT_FILE_MSGS > 0 else []
+            att_rows = list(c.execute(
+                f"SELECT id,message_id,name,mime,data,blob_url FROM attachments WHERE message_id IN ({','.join('?' * len(recent))})",
+                recent)) if recent else []
+        # ملفات الرسالة الحالية موجودة في الذاكرة، فمش بنقراها تاني من الـ Blob
+        in_memory = {aid: a["data"] for a, (aid, _, _) in zip(atts, stored)}
+        for a in att_rows:
+            m = next(x for x in hist if x["id"] == a["message_id"])
+            if m["role"] != "user":  # الصور اللي ولّدناها بتفضل في النص كوصف (علامة IMAGE) مش كملف
+                continue
+            if a["id"] in in_memory:
+                raw = in_memory[a["id"]]
+            elif a["blob_url"]:
+                raw = await blob_get(a["blob_url"])
+            else:
+                raw = a["data"]
+            m.setdefault("atts", []).append({"name": a["name"], "mime": a["mime"], "kind": att_kind(a["mime"], a["name"]), "data": raw})
+        ctx["hist"] = hist
     except Exception:
         rollback_chat(ctx)
         raise
@@ -973,6 +1108,7 @@ def rollback_chat(ctx: dict):
             c.execute("DELETE FROM messages WHERE id=?", (ctx["msg_id"],))
         if ctx["new_conv"]:
             c.execute("DELETE FROM conversations WHERE id=?", (ctx["cid"],))
+    blob_delete(ctx.get("blob_urls", []))
 
 
 async def finish_chat(ctx: dict):
@@ -1009,13 +1145,18 @@ async def finish_chat(ctx: dict):
     if note:
         shown = f"{shown}\n\n{note}"
     reply_atts = []
+    # الصور بتتعمل قبل الـ transaction (نفس فكرة الرفع في prepare_chat)
+    uploads = []
+    for (mime, raw), _ in ctx["images"]:
+        data, url = await store_bytes(raw, mime, ctx["blob_urls"])
+        uploads.append((data, url))
     with db() as c:
         rid = c.execute("INSERT INTO messages(conversation_id,role,content,model,created) VALUES(?,?,?,?,?) RETURNING id",
                         (ctx["cid"], "assistant", reply, ctx["model"], time.time())).fetchone()[0]
-        for (mime, raw), _ in ctx["images"]:
+        for ((mime, raw), _), (data, url) in zip(ctx["images"], uploads):
             aid = uuid.uuid4().hex
             name = f"tagseed-{time.strftime('%Y%m%d-%H%M%S')}.{'png' if mime == 'image/png' else 'jpg'}"
-            c.execute(ATT_INSERT, (aid, rid, name, mime, len(raw), raw, time.time()))
+            c.execute(ATT_INSERT, (aid, rid, name, mime, len(raw), data, time.time(), url))
             reply_atts.append({"id": aid, "name": name, "mime": mime, "size": len(raw)})
         fresh = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     ctx["done"] = True
@@ -1250,7 +1391,8 @@ async def images(body: ImageIn, u=Depends(current_user)):
 def conversations(workspace: str = "general", u=Depends(current_user)):
     with db() as c:
         return [dict(r) for r in c.execute(
-            "SELECT id,title FROM conversations WHERE user_id=? AND workspace=? ORDER BY created DESC", (u["id"], workspace))]
+            "SELECT id,title FROM conversations WHERE user_id=? AND workspace=? ORDER BY created DESC LIMIT ?",
+            (u["id"], workspace, CONV_LIST_LIMIT))]
 
 
 @app.get("/api/conversations/{cid}")
@@ -1274,12 +1416,24 @@ def messages(cid: str, u=Depends(current_user)):
 @app.get("/api/attachments/{aid}")
 def attachment(aid: str, u=Depends(current_user)):
     with db() as c:
-        a = c.execute("SELECT a.name,a.mime,a.data FROM attachments a JOIN messages m ON m.id=a.message_id "
+        a = c.execute("SELECT a.name,a.mime,a.data,a.blob_url FROM attachments a JOIN messages m ON m.id=a.message_id "
                       "JOIN conversations v ON v.id=m.conversation_id WHERE a.id=? AND v.user_id=?", (aid, u["id"])).fetchone()
     if not a:
         raise HTTPException(404, "الملف غير موجود")
-    safe = att_kind(a["mime"], a["name"]) in {"image", "audio", "pdf"}
-    return Response(a["data"], media_type=a["mime"] if safe else "text/plain; charset=utf-8",
+    data = a["data"]
+    if a["blob_url"]:  # الملف في Blob خاص: بنقراه بالتوكن ونبعته للمستخدم (الرابط نفسه مش مفتوح لأي حد)
+        r = httpx.get(a["blob_url"], headers={"authorization": f"Bearer {BLOB_TOKEN}"}, timeout=30)
+        if r.status_code != 200:
+            print(f"[blob get error] {r.status_code}")
+            raise HTTPException(502, "تعذّر قراءة الملف دلوقتي")
+        data = r.content
+    # بنحدد النوع من المحتوى المتسجّل (مش من MIME اللي جه من العميل). أي حاجة مش صورة/صوت/PDF بتتعرض كنص عادي
+    kind = att_kind(a["mime"], a["name"])
+    if kind in {"image", "audio", "pdf"}:
+        media = norm_mime(kind, a["mime"])
+    else:
+        media = "text/plain; charset=utf-8"
+    return Response(data, media_type=media,
                     headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(a['name'])}",
                              "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
 
