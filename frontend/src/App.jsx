@@ -149,7 +149,10 @@ export default function Chat({ ws, title, categories, me, refreshMe }) {
   const toggleSide = () => setSideOpen((o) => { if (!isNarrow()) saveFlag(SIDE_KEY, !o); return !o; });
   const closeOnNarrow = () => { if (isNarrow()) setSideOpen(false); };
 
-  const open = async (id) => { closeOnNarrow(); stopSpeaking(); setCid(id); setError(""); setMsgs(await api(`/conversations/${id}`)); };
+  const open = async (id) => {
+    closeOnNarrow(); stopSpeaking(); setCid(id); setError("");
+    try { setMsgs(await api(`/conversations/${id}`)); } catch (e) { setError(e.message); }
+  };
   const fresh = () => { closeOnNarrow(); stopSpeaking(); setCid(null); setMsgs([]); setError(""); };
 
   const addFiles = async (files) => {

@@ -11,7 +11,7 @@
 """
 import sys
 
-from main import PG, db
+from main import PG, blob_delete, db
 
 USER_CONVS = "SELECT id FROM conversations WHERE user_id=?"
 
@@ -41,12 +41,16 @@ def main(args: list[str]) -> int:
 
     uid = u["id"]
     with db() as c:  # كله في معاملة واحدة: يا يتمسح كله يا مفيش حاجة
+        blob_urls = [r["blob_url"] for r in c.execute(
+            f"SELECT blob_url FROM attachments WHERE blob_url IS NOT NULL AND message_id IN "
+            f"(SELECT id FROM messages WHERE conversation_id IN ({USER_CONVS}))", (uid,))]
         c.execute(f"DELETE FROM attachments WHERE message_id IN "
                   f"(SELECT id FROM messages WHERE conversation_id IN ({USER_CONVS}))", (uid,))
         msgs = c.execute(f"DELETE FROM messages WHERE conversation_id IN ({USER_CONVS})", (uid,)).rowcount
         c.execute("DELETE FROM conversations WHERE user_id=?", (uid,))
         c.execute("DELETE FROM login_fails WHERE email=?", (email,))
         c.execute("DELETE FROM users WHERE id=?", (uid,))
+    blob_delete(blob_urls)  # بعد الـ commit: الملفات اللي في Blob
     print(f"اتمسح {email}: {convs} محادثة و{msgs} رسالة")
     return 0
 
